@@ -230,9 +230,13 @@ func createToolRegistry(workspace string, restrict bool, cfg *config.Config, msg
 	registry.Register(appendFileTool)
 
 	registry.Register(tools.NewRememberTool(workspace, restrict))
-	giteaTool := tools.NewGiteaMCPTool(workspace, restrict)
-	giteaTool.SetSharedWorkspacePolicy(sharedWorkspace, sharedReadOnly)
-	registry.Register(giteaTool)
+	if cfg.Tools.NativeMCP.Enabled {
+		registry.Register(tools.NewNativePrototypeTool(cfg.Tools.NativeMCP.Endpoint, cfg.Tools.NativeMCP.ConnectorSocket, cfg.Tools.NativeMCP.ControlKeyFile))
+	} else {
+		giteaTool := tools.NewGiteaMCPTool(workspace, restrict)
+		giteaTool.SetSharedWorkspacePolicy(sharedWorkspace, sharedReadOnly)
+		registry.Register(giteaTool)
+	}
 
 	// Shell execution
 	execTool := tools.NewExecTool(workspace, restrict)

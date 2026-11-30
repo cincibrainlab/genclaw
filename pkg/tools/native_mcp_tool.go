@@ -2,16 +2,17 @@
 
 package tools
 
-// This prototype is deliberately unregistered until the server identity,
-// fallback behavior, complete result redaction and remaining safeguards are
-// verified. A configuration error must never fall back to the legacy CLI.
+// This prototype is opt-in only. A configuration error must never fall back
+// to the legacy CLI. It is not production ready.
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,6 +27,10 @@ type nativePrototypeTool struct {
 
 func newNativePrototypeTool(endpoint, socket, controlFile string) *nativePrototypeTool {
 	return &nativePrototypeTool{endpoint: endpoint, socket: socket, controlFile: controlFile}
+}
+
+func NewNativePrototypeTool(endpoint, socket, controlFile string) Tool {
+	return newNativePrototypeTool(endpoint, socket, controlFile)
 }
 
 func (*nativePrototypeTool) Name() string { return "atomicqms_mcp" }
@@ -84,6 +89,33 @@ func readNativeControl(path string) (string, error) {
 	return key, nil
 }
 
+// Refuse an endpoint which accepts unauthenticated MCP requests. This is a
+// necessary check, not proof that an endpoint has no static-token fallback.
+func nativeMCPRequiresAuth(ctx context.Context, endpoint string) bool {
+	if !validNativeMCPEndpoint(endpoint) {
+		return false
+	}
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"sciclaw-prototype","version":"0"}}}`)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusUnauthorized
+}
+
 func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]interface{}) *ToolResult {
 	for key := range args {
 		if key != "tool" && key != "arguments" {
@@ -105,6 +137,9 @@ func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]inter
 	defer cancel()
 	if requireNativePersonalDM(ctx) != nil {
 		return ErrorResult("prototype requires verified personal DM evidence")
+	}
+	if !nativeMCPRequiresAuth(ctx, t.endpoint) {
+		return ErrorResult("prototype MCP endpoint does not require authentication")
 	}
 	control, err := readNativeControl(t.controlFile)
 	if err != nil {
@@ -140,6 +175,10 @@ func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]inter
 	})
 	if err != nil {
 		return ErrorResult("prototype MCP call failed; reconcile remote state before retrying")
+	}
+	// ponytail: fixed 4000-byte ceiling; reuse safe response-file handling when larger results are needed.
+	if len(output) > 4000 {
+		return ErrorResult("prototype MCP result exceeds the safe limit; no partial result returned. Reconcile remote state before retrying; use smaller pages where supported")
 	}
 	return NewToolResult(string(output))
 }

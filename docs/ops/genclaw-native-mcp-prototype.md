@@ -1,14 +1,16 @@
 # GenClaw native MCP prototype
 
-This branch contains an **unregistered transport prototype**, not a safe or
-usable GenClaw integration. The existing `atomicqms_mcp` tool still uses the
-CLI and its existing credential behavior. Do not deploy this branch as a
-per-user or DM-only solution; do not use a shared administrator credential.
+This branch contains an **opt-in local prototype**, not a production-ready
+GenClaw integration. With native mode disabled, the existing `atomicqms_mcp`
+tool still uses the CLI and its existing credential behavior. With native mode
+enabled, it replaces the CLI tool and never falls back to it, even when
+configuration or credentials are missing. Do not deploy this as a per-user or
+DM-only production solution; do not use a shared administrator credential.
 
 The prototype accepts an endpoint and an HTTP client from its caller, performs
 MCP initialization, paginated tool discovery, and structured tool calls. An
-unregistered per-job bridge can request a credential from the experimental
-connector and send it to an MCP server; no production job or tool invokes it.
+per-job bridge can request a credential from the experimental connector and
+send it to an MCP server when explicitly enabled.
 No endpoint or credential defaults are defined. Do not reuse its session across
 users or concurrent jobs.
 
@@ -17,15 +19,56 @@ and destination, a non-bot/non-webhook message, and a fresh channel lookup using
 a supplied Discord bot session. The lookup must return a type-1 personal DM
 with no guild and exactly the initiating user as the other recipient. Missing,
 group, guild, mismatched, or failed evidence blocks the MCP request. The gate
-is disconnected from a registered MCP tool: the Discord adapter now supplies
-in-memory event evidence and the agent replaces it at each job boundary.
+uses in-memory event evidence supplied by the Discord adapter, replaced by the
+agent at each job boundary.
 Evidence is deliberately not serialized; resumed jobs, slash commands, edits,
 and synthetic jobs have none and fail closed. It does not establish that the
 configured session points to the intended Fluxer instance or that its gateway
 is authenticated as expected; those remain integration prerequisites. The gate
 does not change normal bot message delivery or verify connector credentials.
 
-## Blockers before wiring to the agent
+## Local-only configuration
+
+Configure an existing SciClaw JSON configuration file with the following
+non-secret paths (replace the example paths with actual private local paths):
+
+```json
+{
+  "tools": {
+    "native_mcp": {
+      "enabled": true,
+      "endpoint": "http://127.0.0.1:13102/mcp",
+      "connector_socket": "/private/owner-only/connector.sock",
+      "control_key_file": "/private/owner-only/control-key"
+    }
+  }
+}
+```
+
+The connector must already be running from stack #13 at `66ef7c5` or later with
+dynamic admission enabled, an independently generated control key, configured
+introspection and an explicitly linked test user. The control-key file must
+contain the same key, be owner-only and regular, and live in an owner-only
+directory; the socket and its directory must also be owner-only. Do not put the
+key in configuration, model prompts, command arguments or logs. An existing
+config file is required for environment overrides to be parsed by `LoadConfig`.
+Equivalent optional environment variables are
+`PICOCLAW_TOOLS_NATIVE_MCP_ENABLED`, `PICOCLAW_TOOLS_NATIVE_MCP_ENDPOINT`,
+`PICOCLAW_TOOLS_NATIVE_MCP_CONNECTOR_SOCKET`, and
+`PICOCLAW_TOOLS_NATIVE_MCP_CONTROL_KEY_FILE`; none contains a secret value.
+Use only the disposable, OAuth-only, no-static-token MCP endpoint. The tool
+probes for a 401 without credentials before admission, which is necessary but
+does not prove the server cannot fall back to a static credential.
+
+No live Fluxer messages are authorized until the coordinator confirms safety.
+After that gate, an authenticated personal bot DM can invoke the tool; omit
+`tool` to discover names, or provide `tool` and an `arguments` object to call
+one. `project_read` and `create_or_update_file` are blocked. Unknown tools,
+missing identity, non-DMs, unavailable keys, and connector errors fail closed.
+Responses larger than 4,000 bytes are rejected without returning partial data;
+future work must integrate safe response-file handling for larger results.
+
+## Remaining blockers and limitations
 
 - Establish trusted adapter-to-job Fluxer provenance. PR #77
   carries an **unverified** sender, not proof of a DM or authentication. Block
@@ -48,14 +91,14 @@ does not change normal bot message delivery or verify connector credentials.
   lifetime of a released token. Its current allowlist supports `read:user`
   and `read:user read:repository`. Do not mint capabilities in the model, accept
   raw sender IDs as proof, bypass introspection, or assume this is production
-  least privilege. The unregistered per-job bridge obtains a token through
+  least privilege. The per-job bridge obtains a token through
   this socket for each MCP HTTP request and supplies it as a bearer token. An
-  unregistered launcher can now admit a random job ID using per-job sender/DM
+  launcher admits a random job ID using per-job sender/DM
   evidence, a private control key, and a bounded expiry, then cancel it on
   return or cancellation. Cancellation supplies the original expiry and any
-  failure is reported as unconfirmed. An unregistered prototype tool reads a
+  failure is reported as unconfirmed. The prototype tool reads a
   supplied control-key file from an owner-only directory and owner-only
-  regular file. No agent entry point invokes it or selects its configuration.
+  regular file.
   The owner accepts same-UID callers as trusted **for the local prototype only**:
   a process with the socket owner's privileges can use or inspect capabilities.
   This is not a production security guarantee. Unconfirmed cancellation may
@@ -63,15 +106,15 @@ does not change normal bot message delivery or verify connector credentials.
 - Local MCP server source accepts request bearer tokens and disables a static
   token in its OAuth mode. The owner reports a disposable OAuth-only endpoint
   at `http://127.0.0.1:13102/mcp` rejects missing and invalid bearers; that
-  observation has not been independently repeated here and successful
-  real-user authorization remains unverified. Never use a server that can
+  anonymous 401 was independently repeated here, but successful real-user
+  authorization remains unverified. Never use a server that can
   fall back to a shared credential.
   The bridge accepts HTTPS or literal loopback HTTP only, rejects redirects,
   and blocks responses containing the current access token in raw or
   JSON-decoded form. This is not a complete defense against a malicious server
-  encoding or transforming a credential. It must not be registered until the
-  endpoint's identity, token handling, and response/log redaction are verified.
-- The unregistered tool discovers operations and rejects undiscovered calls.
+  encoding or transforming a credential. Endpoint identity, token handling,
+  and complete response/log redaction remain unverified.
+- The prototype tool discovers operations and rejects undiscovered calls.
   It deliberately blocks `project_read` and `create_or_update_file` pending
   preservation of pagination and upload safeguards; full #62 coverage remains
   incomplete. Server operators control advertised operations.
@@ -87,7 +130,8 @@ does not change normal bot message delivery or verify connector credentials.
   concurrency-safe and requires a per-job timeout supplied by the caller.
 - Verify the Fluxer identity boundary, two-user isolation and permissions,
   credential failure cases, DM-only disclosure, and a disposable local
-  AtomicQMS end-to-end flow before deployment. No live service was contacted.
+  AtomicQMS end-to-end flow before deployment. Only an unauthenticated local
+  MCP probe was run; no live Fluxer messages were sent.
 
 Retain the CLI and its packaging until the integrated native path preserves
 required functionality and stack consumers are coordinated.

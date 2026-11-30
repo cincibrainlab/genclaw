@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,9 +41,11 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	if err := os.Chmod(socket, 0600); err != nil {
 		t.Fatal(err)
 	}
+	var admissions atomic.Int32
 	connector := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/jobs":
+			admissions.Add(1)
 			if r.Header.Get("Authorization") != "Bearer "+control {
 				t.Error("wrong control key")
 			}
@@ -62,7 +65,12 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	go connector.Serve(l)
 	defer connector.Close()
 	var calls atomic.Int32
+	var oversized atomic.Bool
 	mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer mock-token" {
 			t.Error("missing user token")
 		}
@@ -83,6 +91,10 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"example"}]}}`, req.ID)
 		case "tools/call":
 			calls.Add(1)
+			if oversized.Load() {
+				json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": req.ID, "result": map[string]interface{}{"content": []interface{}{map[string]interface{}{"type": "text", "text": strings.Repeat("x", 5000)}}}})
+				return
+			}
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"ok"}]}}`, req.ID)
 		default:
 			t.Error("unexpected MCP request")
@@ -109,13 +121,32 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	if calls.Load() != 1 {
 		t.Fatalf("calls = %d", calls.Load())
 	}
+	oversized.Store(true)
+	if result := tool.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError || strings.Contains(result.ForLLM, strings.Repeat("x", 50)) {
+		t.Fatal("oversized result was not rejected without partial data")
+	}
+	oversized.Store(false)
 	if err := os.Chmod(keyPath, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if result := tool.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError {
 		t.Fatal("non-private control key accepted")
 	}
-	if calls.Load() != 1 {
+	if calls.Load() != 2 {
 		t.Fatal("insecure control key reached MCP")
+	}
+	if err := os.Chmod(keyPath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	open := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer open.Close()
+	before := admissions.Load()
+	if result := newNativePrototypeTool(open.URL, socket, keyPath).Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError {
+		t.Fatal("server accepting anonymous MCP requests was allowed")
+	}
+	if admissions.Load() != before {
+		t.Fatal("connector was called for an anonymously accessible MCP endpoint")
 	}
 }

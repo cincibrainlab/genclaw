@@ -24,11 +24,9 @@ func nativeMCPForJob(ctx context.Context, endpoint, socket, capability string) (
 	fail := errors.New("per-job MCP transport unavailable")
 	id, ok := SenderIdentityFromContext(ctx)
 	p, hasProvenance := NativeMCPProvenanceFromContext(ctx)
-	u, err := url.Parse(endpoint)
 	raw, capErr := base64.RawURLEncoding.DecodeString(capability)
 	if !ok || !hasProvenance || id.Channel != "discord" || p.SenderID != id.RawID || p.Session == nil ||
-		err != nil || u.Host == "" || u.User != nil || u.Fragment != "" ||
-		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) ||
+		!validNativeMCPEndpoint(endpoint) ||
 		!filepath.IsAbs(socket) || capErr != nil || len(raw) < 32 {
 		return nil, fail
 	}
@@ -39,6 +37,12 @@ func nativeMCPForJob(ctx context.Context, endpoint, socket, capability string) (
 		channel: p.ChannelID, session: p.Session,
 	}}
 	return newNativeMCPPrototype(endpoint, client), nil
+}
+
+func validNativeMCPEndpoint(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	return err == nil && u.Host != "" && u.User == nil && u.Fragment == "" &&
+		(u.Scheme == "https" || (u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()))
 }
 
 type nativeJobTransport struct {

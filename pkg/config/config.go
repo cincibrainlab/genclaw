@@ -293,9 +293,17 @@ type PubMedToolsConfig struct {
 	APIKey string `json:"api_key" env:"PICOCLAW_TOOLS_PUBMED_API_KEY"`
 }
 
+type NativeMCPConfig struct {
+	Enabled         bool   `json:"enabled" env:"PICOCLAW_TOOLS_NATIVE_MCP_ENABLED"`
+	Endpoint        string `json:"endpoint" env:"PICOCLAW_TOOLS_NATIVE_MCP_ENDPOINT"`
+	ConnectorSocket string `json:"connector_socket" env:"PICOCLAW_TOOLS_NATIVE_MCP_CONNECTOR_SOCKET"`
+	ControlKeyFile  string `json:"control_key_file" env:"PICOCLAW_TOOLS_NATIVE_MCP_CONTROL_KEY_FILE"`
+}
+
 type ToolsConfig struct {
-	Web    WebToolsConfig    `json:"web"`
-	PubMed PubMedToolsConfig `json:"pubmed"`
+	Web       WebToolsConfig    `json:"web"`
+	PubMed    PubMedToolsConfig `json:"pubmed"`
+	NativeMCP NativeMCPConfig   `json:"native_mcp"`
 }
 
 func DefaultConfig() *Config {
