@@ -1333,6 +1333,21 @@ func legacyUnifyRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Until split-root imports are coordinated, never let PicoClaw migration
+	// mask a higher-priority SciClaw installation or record false completion.
+	for _, name := range []string{".sciclaw", "sciclaw"} {
+		root := filepath.Join(home, name)
+		entries, err := os.ReadDir(root)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("cannot inspect legacy SciClaw root %s: %w", root, err)
+		}
+		if len(entries) != 0 {
+			return "", fmt.Errorf("legacy SciClaw data in %s requires coordinated split-root migration; do not move or delete it, retry with a version supporting that migration", root)
+		}
+	}
 	return filepath.Join(home, ".picoclaw"), nil
 }
 
