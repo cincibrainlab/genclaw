@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -36,7 +35,7 @@ func NewNativePrototypeTool(endpoint, socket, controlFile string) Tool {
 func (*nativePrototypeTool) Name() string { return "atomicqms_mcp" }
 
 func (*nativePrototypeTool) Description() string {
-	return "Prototype: omit tool to discover operations; otherwise call a discovered tool with structured arguments."
+	return "Prototype: omit tool to discover operations. Operation calls are blocked."
 }
 
 func (*nativePrototypeTool) Parameters() map[string]interface{} {
@@ -130,8 +129,8 @@ func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]inter
 	if hasName && (!hasArgs || arguments == nil) {
 		return ErrorResult("arguments must be a JSON object")
 	}
-	if name == "create_or_update_file" || name == "project_read" {
-		return ErrorResult("prototype blocks this operation until upload and pagination safeguards are implemented")
+	if hasName {
+		return ErrorResult("prototype blocks MCP operations until the server and write confirmation are verified; make changes manually in AtomicQMS")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
@@ -154,24 +153,8 @@ func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]inter
 		if err != nil {
 			return err
 		}
-		if !hasName {
-			output, err = json.Marshal(names)
-			return err
-		}
-		if !slices.Contains(names, name) {
-			return errors.New("undiscovered tool")
-		}
-		output, err = client.call(ctx, name, arguments)
-		if err != nil {
-			return err
-		}
-		var response struct {
-			IsError bool `json:"isError"`
-		}
-		if json.Unmarshal(output, &response) != nil || response.IsError {
-			return errors.New("MCP call failed")
-		}
-		return nil
+		output, err = json.Marshal(names)
+		return err
 	})
 	if err != nil {
 		return ErrorResult("prototype MCP call failed; reconcile remote state before retrying")

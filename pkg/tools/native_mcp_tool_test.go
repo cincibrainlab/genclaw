@@ -65,6 +65,7 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	go connector.Serve(l)
 	defer connector.Close()
 	var calls atomic.Int32
+	var authenticated atomic.Int32
 	var oversized atomic.Bool
 	mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
@@ -74,6 +75,7 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 		if r.Header.Get("Authorization") != "Bearer mock-token" {
 			t.Error("missing user token")
 		}
+		authenticated.Add(1)
 		var req struct {
 			ID     int    `json:"id"`
 			Method string `json:"method"`
@@ -88,6 +90,10 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/list":
+			if oversized.Load() {
+				json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": req.ID, "result": map[string]interface{}{"tools": []interface{}{map[string]interface{}{"name": strings.Repeat("x", 5000)}}}})
+				return
+			}
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"example"}]}}`, req.ID)
 		case "tools/call":
 			calls.Add(1)
@@ -103,8 +109,11 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	defer mcp.Close()
 	tool := newNativePrototypeTool(mcp.URL, socket, keyPath)
 	ctx := prototypeDM(nil, &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "user"}}})
-	if result := tool.Execute(context.Background(), map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError {
+	if result := tool.Execute(context.Background(), map[string]interface{}{}); !result.IsError {
 		t.Fatal("missing identity allowed")
+	}
+	if admissions.Load() != 0 || authenticated.Load() != 0 {
+		t.Fatal("missing identity reached connector or authenticated MCP")
 	}
 	if result := tool.Execute(ctx, map[string]interface{}{"tool": "unknown", "arguments": map[string]interface{}{}}); !result.IsError {
 		t.Fatal("undiscovered tool allowed")
@@ -115,25 +124,35 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	if result := tool.Execute(ctx, map[string]interface{}{"tool": "project_read", "arguments": map[string]interface{}{}}); !result.IsError {
 		t.Fatal("unguarded project pagination allowed")
 	}
-	if result := tool.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{"text": "hello"}}); result.IsError {
-		t.Fatalf("call failed: %s", result.ForLLM)
+	if result := tool.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{"text": "secret"}}); !result.IsError || strings.Contains(result.ForLLM, "secret") || calls.Load() != 0 {
+		t.Fatal("unverified advertised operation reached MCP or exposed arguments")
 	}
-	if calls.Load() != 1 {
+	for _, name := range []string{"issue_write", "get_me", "future_read"} {
+		result := tool.Execute(ctx, map[string]interface{}{"tool": name, "arguments": map[string]interface{}{}})
+		if !result.IsError || calls.Load() != 0 {
+			t.Errorf("operation %q was not blocked", name)
+		}
+	}
+	if result := tool.Execute(ctx, map[string]interface{}{}); result.IsError || !strings.Contains(result.ForLLM, "example") {
+		t.Fatalf("discovery failed: %s", result.ForLLM)
+	}
+	if calls.Load() != 0 {
 		t.Fatalf("calls = %d", calls.Load())
 	}
 	oversized.Store(true)
-	if result := tool.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError || strings.Contains(result.ForLLM, strings.Repeat("x", 50)) {
+	if result := tool.Execute(ctx, map[string]interface{}{}); !result.IsError || strings.Contains(result.ForLLM, strings.Repeat("x", 50)) {
 		t.Fatal("oversized result was not rejected without partial data")
 	}
 	oversized.Store(false)
 	if err := os.Chmod(keyPath, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if result := tool.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError {
+	beforeAdmissions, beforeAuthenticated := admissions.Load(), authenticated.Load()
+	if result := tool.Execute(ctx, map[string]interface{}{}); !result.IsError {
 		t.Fatal("non-private control key accepted")
 	}
-	if calls.Load() != 2 {
-		t.Fatal("insecure control key reached MCP")
+	if admissions.Load() != beforeAdmissions || authenticated.Load() != beforeAuthenticated {
+		t.Fatal("insecure control key reached connector or authenticated MCP")
 	}
 	if err := os.Chmod(keyPath, 0600); err != nil {
 		t.Fatal(err)
@@ -143,7 +162,7 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	}))
 	defer open.Close()
 	before := admissions.Load()
-	if result := newNativePrototypeTool(open.URL, socket, keyPath).Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError {
+	if result := newNativePrototypeTool(open.URL, socket, keyPath).Execute(ctx, map[string]interface{}{}); !result.IsError {
 		t.Fatal("server accepting anonymous MCP requests was allowed")
 	}
 	if admissions.Load() != before {

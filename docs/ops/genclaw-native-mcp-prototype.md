@@ -8,7 +8,8 @@ configuration or credentials are missing. Do not deploy this as a per-user or
 DM-only production solution; do not use a shared administrator credential.
 
 The prototype accepts an endpoint and an HTTP client from its caller, performs
-MCP initialization, paginated tool discovery, and structured tool calls. An
+MCP initialization and paginated tool discovery. All native operation calls,
+including reads, are blocked until the server's behavior can be verified. An
 per-job bridge can request a credential from the experimental connector and
 send it to an MCP server when explicitly enabled.
 No endpoint or credential defaults are defined. Do not reuse its session across
@@ -94,8 +95,8 @@ No live connection or message was made by this change. After the owner
 authorizes a test connection and confirms the separate bot and endpoint,
 only a one-to-one DM with the configured user is permitted.
 After that gate, an authenticated personal bot DM can invoke the tool; omit
-`tool` to discover names, or provide `tool` and an `arguments` object to call
-one. `project_read` and `create_or_update_file` are blocked. Unknown tools,
+`tool` to discover names. Supplying any operation is blocked; discovery does
+not authorize execution. Unknown tools,
 missing identity, non-DMs, unavailable keys, and connector errors fail closed.
 Responses larger than 4,000 bytes are rejected without returning partial data;
 future work must integrate safe response-file handling for larger results.
@@ -146,10 +147,10 @@ future work must integrate safe response-file handling for larger results.
   JSON-decoded form. This is not a complete defense against a malicious server
   encoding or transforming a credential. Endpoint identity, token handling,
   and complete response/log redaction remain unverified.
-- The prototype tool discovers operations and rejects undiscovered calls.
-  It deliberately blocks `project_read` and `create_or_update_file` pending
-  preservation of pagination and upload safeguards; full #62 coverage remains
-  incomplete. Server operators control advertised operations.
+- The prototype discovers operations but blocks all operation calls, including
+  reads. An operation name or server-supplied annotation cannot establish
+  that the configured server runs reviewed code. Full #62 coverage remains
+  incomplete. The separate legacy CLI path does not enforce this native gate.
 - Preserve project-list pagination and incomplete-result protection, bounded
   timeouts/cancellation, safe local uploads, log redaction, and conservative
   reconciliation guidance for all potentially mutating operations. Agent
