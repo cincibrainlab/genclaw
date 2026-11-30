@@ -18,6 +18,59 @@ import (
 	"github.com/sipeed/picoclaw/pkg/paths"
 )
 
+func TestAutomaticUnifySkipsCompletedAndRetriesPending(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(legacy, "config.json")
+	if err := os.WriteFile(config, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := AutomaticUnify(legacy, user, state)
+	if err != nil || result == nil {
+		t.Fatalf("initial migration: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "new-file"), []byte("later"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = AutomaticUnify(legacy, user, state)
+	if err != nil || result != nil {
+		t.Fatalf("completed migration repeated: result=%v err=%v", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "new-file")); !os.IsNotExist(err) {
+		t.Fatalf("repeated migration copied file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(state, ".unify-pending"), []byte("pending"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = AutomaticUnify(legacy, user, state)
+	if err != nil || result == nil {
+		t.Fatalf("pending migration not retried: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "new-file")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAutomaticUnifyDoesNotTrustUncoordinatedMarker(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unify(legacy, user, state, false); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := AutomaticUnify(legacy, user, state); err != nil || result == nil {
+		t.Fatalf("uncoordinated marker was trusted: %v %v", result, err)
+	}
+}
+
 func TestVerifyUnifyCompletionRequiresSuccessfulMatchingAttempt(t *testing.T) {
 	base := t.TempDir()
 	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")

@@ -1,0 +1,190 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestUnifyCommandHelper(t *testing.T) {
+	if os.Getenv("TEST_UNIFY_COMMAND") != "1" {
+		return
+	}
+	os.Setenv("SCICLAW_STATE_HOME", os.Getenv("TEST_UNIFY_STATE"))
+	os.Args = []string{"sciclaw", "migrate", "--unify", "--dry-run"}
+	if raw := os.Getenv("TEST_UNIFY_ARGS"); raw != "" {
+		var args []string
+		if err := json.Unmarshal([]byte(raw), &args); err != nil {
+			t.Fatal(err)
+		}
+		os.Args = append([]string{"sciclaw"}, args...)
+	}
+	main()
+}
+
+func TestConcurrentAutomaticAndManualUnify(t *testing.T) {
+	home := t.TempDir()
+	legacy := filepath.Join(home, ".picoclaw")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, args := range [][]string{{"version"}, {"migrate", "--unify"}, {"version"}, {"migrate", "--unify"}} {
+		wg.Add(1)
+		go func(args []string) {
+			defer wg.Done()
+			if out, err := runUnifyCommand(t, home, args...); err != nil {
+				t.Errorf("%v: %v %s", args, err, out)
+			}
+		}(args)
+	}
+	wg.Wait()
+}
+
+func TestFreshLaunchDoesNotMigrate(t *testing.T) {
+	home := t.TempDir()
+	if out, err := runUnifyCommand(t, home, "version"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "state")); !os.IsNotExist(err) {
+		t.Fatalf("fresh launch created state: %v", err)
+	}
+}
+
+func TestOpenClawDryRunRemainsSeparate(t *testing.T) {
+	home := t.TempDir()
+	for _, dir := range []string{".picoclaw", ".openclaw"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".picoclaw", "config.json"), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runUnifyCommand(t, home, "migrate", "--dry-run"); err != nil || !strings.Contains(out, "OpenClaw") {
+		t.Fatalf("OpenClaw dry-run failed: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "state")); !os.IsNotExist(err) {
+		t.Fatalf("OpenClaw dry-run created state: %v", err)
+	}
+}
+
+func TestUnifyKeepsAgentJSONStdoutClean(t *testing.T) {
+	home := t.TempDir()
+	for _, dir := range []string{".picoclaw", "state"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{".picoclaw/config.json": "{}", ".picoclaw/item": "old", "state/item": "new"} {
+		if err := os.WriteFile(filepath.Join(home, path), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestUnifyCommandHelper$")
+	cmd.Env = append(os.Environ(), "TEST_UNIFY_COMMAND=1", "HOME="+home, "SCICLAW_HOME="+filepath.Join(home, "visible"), "TEST_UNIFY_STATE="+filepath.Join(home, "state"), `TEST_UNIFY_ARGS=["agent","--json","-m","hello"]`)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	_ = cmd.Run()
+	if !json.Valid(bytes.TrimSpace(stdout.Bytes())) {
+		t.Fatalf("stdout is not JSON: %q; stderr: %s", stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "skipped existing file") {
+		t.Fatalf("missing conflict warning on stderr: %s", stderr.String())
+	}
+}
+
+func runUnifyCommand(t *testing.T, home string, args ...string) (string, error) {
+	t.Helper()
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestUnifyCommandHelper$")
+	cmd.Env = append(os.Environ(), "TEST_UNIFY_COMMAND=1", "HOME="+home, "SCICLAW_HOME="+filepath.Join(home, "visible"), "TEST_UNIFY_STATE="+filepath.Join(home, "state"), "TEST_UNIFY_ARGS="+string(encoded))
+	output, err := cmd.CombinedOutput()
+	return string(output), err
+}
+
+func TestStartupUnifyAndRetry(t *testing.T) {
+	home := t.TempDir()
+	legacy := filepath.Join(home, ".picoclaw")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(legacy, "config.json")
+	if err := os.WriteFile(config, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runUnifyCommand(t, home, "version")
+	if err == nil || !strings.Contains(out, "Fix") {
+		t.Fatalf("invalid config must block with recovery instruction: %v %s", err, out)
+	}
+	if _, err := runUnifyCommand(t, home, "migrate", "--help"); err != nil {
+		t.Fatalf("help blocked: %v", err)
+	}
+	if err := os.WriteFile(config, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = runUnifyCommand(t, home, "status"); err != nil || !strings.Contains(out, "Config:") || strings.Contains(out, "Error loading config") {
+		t.Fatalf("retry failed: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "state", "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "later"), []byte("later"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = runUnifyCommand(t, home, "version"); err != nil {
+		t.Fatalf("second launch failed: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "state", "later")); !os.IsNotExist(err) {
+		t.Fatalf("migration repeated: %v", err)
+	}
+}
+
+func TestManualUnifyReportsConflicts(t *testing.T) {
+	home := t.TempDir()
+	for _, dir := range []string{".picoclaw", "state"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{".picoclaw/config.json": "{}", ".picoclaw/item": "old", "state/item": "new"} {
+		if err := os.WriteFile(filepath.Join(home, path), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := runUnifyCommand(t, home, "migrate", "--unify")
+	if err != nil || !strings.Contains(out, "skipped existing file") {
+		t.Fatalf("missing conflict warning: %v %s", err, out)
+	}
+}
+
+func TestUnifyDryRunDoesNotMigrate(t *testing.T) {
+	home := t.TempDir()
+	legacy := filepath.Join(home, ".picoclaw")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(home, "state")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestUnifyCommandHelper$")
+	cmd.Env = append(os.Environ(), "TEST_UNIFY_COMMAND=1", "HOME="+home, "SCICLAW_HOME="+filepath.Join(home, "visible"), "TEST_UNIFY_STATE="+state)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("dry run failed: %v: %s", err, out)
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("dry run created state: %v", err)
+	}
+}

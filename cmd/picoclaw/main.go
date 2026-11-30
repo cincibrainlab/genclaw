@@ -171,6 +171,28 @@ func main() {
 	}
 
 	command := os.Args[1]
+	if command != "migrate" && command != "doctor" && command != "help" && command != "--help" && command != "-h" &&
+		!slices.Contains(os.Args[2:], "--help") && !slices.Contains(os.Args[2:], "-h") {
+		legacy, err := legacyUnifyRoot()
+		if err == nil {
+			_, err = os.Lstat(legacy)
+			if os.IsNotExist(err) {
+				err = nil
+			} else if err == nil {
+				var result *migrate.Result
+				result, err = migrate.AutomaticUnify(legacy, paths.UserHome(), paths.StateHome())
+				if err == nil && result != nil {
+					for _, warning := range result.Warnings {
+						fmt.Fprintln(os.Stderr, "Migration:", warning)
+					}
+				}
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Migration failed: %v. Fix the legacy or destination files, then retry; use %s migrate --unify for recovery.\n", err, invokedCLIName())
+			os.Exit(1)
+		}
+	}
 	if shouldOfferConfigHealthRepair(command) && !(command == "agent" && slices.Contains(os.Args[2:], "--json")) {
 		if err := maybeOfferConfigHealthRepair(); err != nil {
 			fmt.Printf("Warning: config health check failed: %v\n", err)
@@ -1198,10 +1220,13 @@ func migrateCmd() {
 	}
 
 	opts := migrate.Options{}
+	unify := false
 
 	args := os.Args[2:]
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--unify":
+			unify = true
 		case "--dry-run":
 			opts.DryRun = true
 		case "--config-only":
@@ -1229,6 +1254,33 @@ func migrateCmd() {
 		}
 	}
 
+	if unify {
+		if opts.ConfigOnly || opts.WorkspaceOnly || opts.Force || opts.Refresh || opts.OpenClawHome != "" || opts.PicoClawHome != "" {
+			fmt.Fprintln(os.Stderr, "Error: --unify accepts only --dry-run")
+			os.Exit(1)
+		}
+		legacy, err := legacyUnifyRoot()
+		var result *migrate.Result
+		if err == nil && opts.DryRun {
+			result, err = migrate.Unify(legacy, paths.UserHome(), paths.StateHome(), true)
+		} else if err == nil {
+			result, err = migrate.RunUnify(legacy, paths.UserHome(), paths.StateHome())
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Migration failed: %v. Fix the files and retry.\n", err)
+			os.Exit(1)
+		}
+		if opts.DryRun {
+			fmt.Println("Source validated; dry-run does not inspect destination conflicts.")
+		} else {
+			migrate.PrintSummary(result)
+			for _, warning := range result.Warnings {
+				fmt.Fprintln(os.Stderr, "Migration:", warning)
+			}
+		}
+		return
+	}
+
 	result, err := migrate.Run(opts)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
@@ -1240,6 +1292,14 @@ func migrateCmd() {
 	}
 }
 
+func legacyUnifyRoot() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".picoclaw"), nil
+}
+
 func migrateHelp() {
 	commandName := invokedCLIName()
 	fmt.Println("\nMigrate from OpenClaw to sciClaw")
@@ -1247,6 +1307,7 @@ func migrateHelp() {
 	fmt.Printf("Usage: %s migrate [options]\n", commandName)
 	fmt.Println()
 	fmt.Println("Options:")
+	fmt.Println("  --unify            Migrate the legacy PicoClaw layout to GenClaw roots")
 	fmt.Println("  --dry-run          Show what would be migrated without making changes")
 	fmt.Println("  --refresh          Re-sync workspace files from OpenClaw (repeatable)")
 	fmt.Println("  --config-only      Only migrate config, skip workspace files")

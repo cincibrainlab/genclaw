@@ -347,7 +347,7 @@ Every IRL command is recorded in the active visible workspace, under `irl/comman
 ## Workspace Layout
 
 ```
-~/sciclaw/                         # User-facing
+~/genclaw/                         # User-facing
 ├── profile/{AGENTS,HOOKS,IDENTITY,SOUL,TOOLS,USER}.md
 ├── skills/                        # Global user-installed skills
 ├── templates/
@@ -360,7 +360,7 @@ Every IRL command is recorded in the active visible workspace, under `irl/comman
     ├── irl/
     └── ... documents and outputs
 
-~/.sciclaw/                        # Machine-managed
+~/.genclaw/                        # Machine-managed
 ├── config.json
 ├── auth.json
 ├── logs/                          # gateway/web stdout and stderr
@@ -372,9 +372,13 @@ Every IRL command is recorded in the active visible workspace, under `irl/comman
     └── <hash>/                     # Runtime state for routed/external workspaces
 ```
 
-`SCICLAW_HOME` overrides the visible root and `SCICLAW_STATE_HOME` overrides the machine-state root. `~/.picoclaw` remains PicoClaw-owned and is never used as a SciClaw runtime fallback.
+`SCICLAW_HOME` overrides the visible root and `SCICLAW_STATE_HOME` overrides the machine-state root. They must be separate directories outside `~/.picoclaw`.
 
-The legacy OpenClaw migration option `--picoclaw-home` (or `PICOCLAW_HOME`) must match `SCICLAW_HOME`; configuration is stored separately under `SCICLAW_STATE_HOME`. Existing workspaces under `~/.picoclaw` are rejected and must be relocated and reconfigured manually. Existing configuration and credentials in their previous locations are not automatically imported. For allowed workspaces, existing sessions and state are read as a fallback; subsequent writes use the new state root. Existing files are not moved or deleted.
+**Before upgrading, stop older running GenClaw processes and any other writers to the legacy files.** The next launch automatically copies an existing `~/.picoclaw` installation into the two roots. This cannot distinguish a separate PicoClaw installation sharing that directory. The source is left intact. Static symlinks are rejected; active concurrent local tampering is outside the migration's threat model.
+
+Run `sciclaw migrate --unify` to retry or initiate the copy manually, or add `--dry-run` to validate the source without writing. The dry run does not inspect destination conflicts. Existing ordinary destination files are preserved and conflicts reported; config path rewrites are backed up, and newer legacy credentials replace older destination credentials only after a backup. If required migration fails, fix the reported files or restore the indicated backup and retry. `sciclaw migrate --help` and `sciclaw doctor` remain available for recovery.
+
+The separate OpenClaw migration still uses `sciclaw migrate`; its `--picoclaw-home` (or `PICOCLAW_HOME`) must match `SCICLAW_HOME`.
 
 ## Docker
 

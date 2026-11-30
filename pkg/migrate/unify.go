@@ -18,6 +18,98 @@ import (
 	"github.com/sipeed/picoclaw/pkg/paths"
 )
 
+// AutomaticUnify migrates once per root triple. A nil result means an earlier
+// successful entrypoint migration was already completed.
+func AutomaticUnify(legacyRoot, userRoot, stateRoot string) (*Result, error) {
+	return lockedUnify(legacyRoot, userRoot, stateRoot, true)
+}
+
+// RunUnify serializes manual migrations with automatic migrations and verifies
+// the receipt before releasing the entrypoint lock.
+func RunUnify(legacyRoot, userRoot, stateRoot string) (*Result, error) {
+	return lockedUnify(legacyRoot, userRoot, stateRoot, false)
+}
+
+func lockedUnify(legacyRoot, userRoot, stateRoot string, automatic bool) (*Result, error) {
+	roots, physical, err := unifyRoots(legacyRoot, userRoot, stateRoot)
+	if err != nil {
+		return nil, err
+	}
+	state, err := unifyOpenRoot(roots[2], true)
+	if err != nil {
+		return nil, err
+	}
+	defer state.Close()
+	lock, err := state.OpenFile(".unify-entry.lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	if err := unifyLock(lock); err != nil {
+		return nil, err
+	}
+	defer unifyUnlock(lock)
+	pending, err := state.OpenFile(".unify-pending", os.O_RDONLY, 0)
+	if err == nil {
+		pending.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	} else if automatic {
+		marker, openErr := state.OpenFile(".unify-entry-complete", os.O_RDONLY, 0)
+		if openErr == nil {
+			data, readErr := io.ReadAll(io.LimitReader(marker, 16384))
+			marker.Close()
+			var fields []string
+			if readErr == nil && json.Unmarshal(data, &fields) == nil && len(fields) == 4 &&
+				fields[0] == physical[0] && fields[1] == physical[1] && fields[2] == physical[2] && fields[3] != "" {
+				current, currentErr := state.OpenFile(".unify-complete", os.O_RDONLY, 0)
+				if currentErr == nil {
+					currentData, currentErr := io.ReadAll(io.LimitReader(current, 16384))
+					current.Close()
+					if currentErr == nil && bytes.Equal(data, currentData) {
+						return nil, nil
+					}
+				} else if !errors.Is(currentErr, fs.ErrNotExist) {
+					return nil, currentErr
+				}
+			}
+		} else if !errors.Is(openErr, fs.ErrNotExist) {
+			return nil, openErr
+		}
+	}
+	pending, err = state.OpenFile(".unify-pending", os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return nil, err
+	}
+	err = errors.Join(pending.Sync(), pending.Close())
+	if err != nil {
+		return nil, err
+	}
+	if err := state.SyncDir("."); err != nil {
+		return nil, err
+	}
+	result, err := Unify(legacyRoot, userRoot, stateRoot, false)
+	if err != nil {
+		return result, err
+	}
+	if err := VerifyUnifyCompletion(legacyRoot, userRoot, stateRoot, result); err != nil {
+		return result, err
+	}
+	if err := state.Remove(".unify-entry-complete"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return result, err
+	}
+	if err := unifyCopy(state, ".unify-entry-complete", []byte(result.unifyReceipt), &Result{}); err != nil {
+		return result, err
+	}
+	if err := state.Remove(".unify-pending"); err != nil {
+		return result, err
+	}
+	if err := state.SyncDir("."); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
 // Unify requires a trusted local filesystem and stopped legacy writers.
 func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retErr error) {
 	result := &Result{}

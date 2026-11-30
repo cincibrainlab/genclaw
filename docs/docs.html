@@ -1195,8 +1195,8 @@ http://localhost:4142</code></pre>
 
         <div class="callout">
           <div class="callout-title">Where your work lives</div>
-          <p><strong>User-facing:</strong> <code>~/sciclaw/</code> contains profile/global assets, backups, addon source, and visible workspace content.</p>
-          <p><strong>Machine-managed:</strong> <code>~/.sciclaw/</code> contains OAuth credentials, logs, gateway coordination, jobs, caches, and per-workspace runtime state. <code>~/.picoclaw</code> remains PicoClaw-owned.</p>
+          <p><strong>User-facing:</strong> <code>~/genclaw/</code> contains profile/global assets, backups, addon source, and visible workspace content.</p>
+          <p><strong>Machine-managed:</strong> <code>~/.genclaw/</code> contains configuration, OAuth credentials, logs, gateway coordination, jobs, caches, and per-workspace runtime state.</p>
         </div>
 
         <div class="callout callout-warn">
@@ -1356,10 +1356,9 @@ http://localhost:4142</code></pre>
       <!-- ─── Workspace ─── -->
       <div class="section" id="workspace">
         <h3>Workspace Layout</h3>
-        <p>The visible workspace lives at the path configured in <code>agents.defaults.workspace</code> (default <code>~/sciclaw/workspaces/default</code>).</p>
+        <p>The visible workspace lives at the path configured in <code>agents.defaults.workspace</code> (default <code>~/genclaw/workspaces/default</code>).</p>
 
-        <pre><code>~/sciclaw/                         <span class="hl-comment"># User-facing</span>
-├── config.json
+        <pre><code>~/genclaw/                         <span class="hl-comment"># User-facing</span>
 ├── profile/{AGENTS,HOOKS,IDENTITY,SOUL,TOOLS,USER}.md
 ├── skills/
 ├── templates/
@@ -1367,7 +1366,8 @@ http://localhost:4142</code></pre>
 ├── addons/
 └── workspaces/default/            <span class="hl-comment"># memory, skills, cron, IRL, documents, outputs</span>
 
-~/.sciclaw/                        <span class="hl-comment"># Machine-managed</span>
+~/.genclaw/                        <span class="hl-comment"># Machine-managed</span>
+├── config.json
 ├── auth.json
 ├── logs/                          <span class="hl-comment"># gateway/web logs</span>
 ├── runtime/                       <span class="hl-comment"># status, reload, async jobs, history</span>
@@ -1377,9 +1377,10 @@ http://localhost:4142</code></pre>
     ├── default/                    <span class="hl-comment"># default workspace runtime state</span>
     └── &lt;hash&gt;/                     <span class="hl-comment"># routed/external runtime state</span></code></pre>
 
-        <p>Legacy SciClaw relocation is manual-only. The runtime never imports, merges, removes, or symlinks <code>~/.picoclaw</code>.</p>
+        <p><strong>Before upgrading, stop older running GenClaw processes and other writers to the legacy files.</strong> The next launch copies an existing <code>~/.picoclaw</code> installation automatically. Migration cannot distinguish a separate PicoClaw installation sharing that directory. Source files are retained; static symlinks are rejected, and active concurrent local tampering is outside the threat model.</p>
+        <p>Use <code>sciclaw migrate --unify</code> to run or retry manually. Add <code>--dry-run</code> to validate the source without writes; it does not inspect destination conflicts. Existing ordinary files are preserved and conflicts reported; rewritten configuration and older destination credentials are backed up before replacement. On a required-file error, fix the reported files or restore the indicated backup and retry. Help and <code>sciclaw doctor</code> remain available. The separate OpenClaw migration remains <code>sciclaw migrate</code>. Override the two roots independently with <code>SCICLAW_HOME</code> and <code>SCICLAW_STATE_HOME</code>.</p>
 
-        <p>Bootstrap templates are versioned at <code>pkg/workspacetpl/templates/workspace/</code>. Onboarding writes the profile files to <code>~/sciclaw/profile/</code> and workspace memory to the active workspace; it does not populate <code>~/sciclaw/templates/workspace/</code>.</p>
+        <p>Bootstrap templates are versioned at <code>pkg/workspacetpl/templates/workspace/</code>. Onboarding writes the profile files to <code>~/genclaw/profile/</code> and workspace memory to the active workspace.</p>
       </div>
 
       <hr />
