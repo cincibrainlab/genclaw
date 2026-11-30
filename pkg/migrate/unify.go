@@ -599,24 +599,24 @@ func unifyPhysicalPath(path string) (string, error) {
 	}
 }
 
+var errUnifyDirectoryConflict = errors.New("directory conflicts with regular file")
+
 // unifyCopy creates a private file without replacing an existing destination.
 func unifyCopy(root *unifyRoot, name string, data []byte, result *Result) error {
 	return unifyCopyMode(root, name, bytes.NewReader(data), result, 0600, time.Time{}, false)
 }
 
 func unifyCopyMode(root *unifyRoot, name string, data io.Reader, result *Result, mode os.FileMode, modTime time.Time, optional bool) error {
+	return unifyCopyWithMkdir(root, name, data, result, mode, modTime, optional, root.MkdirAll)
+}
+
+func unifyCopyWithMkdir(root *unifyRoot, name string, data io.Reader, result *Result, mode os.FileMode, modTime time.Time, optional bool, mkdir func(string, os.FileMode) error) error {
 	destination := name
-	if err := root.MkdirAll(filepath.Dir(name), 0700); err != nil {
-		if optional {
-			for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
-				f, openErr := root.OpenFile(dir, os.O_RDONLY, 0)
-				if openErr == nil {
-					f.Close()
-					result.FilesSkipped++
-					result.Warnings = append(result.Warnings, "skipped existing file: "+destination)
-					return nil
-				}
-			}
+	if err := mkdir(filepath.Dir(name), 0700); err != nil {
+		if optional && errors.Is(err, errUnifyDirectoryConflict) {
+			result.FilesSkipped++
+			result.Warnings = append(result.Warnings, "skipped existing file: "+destination)
+			return nil
 		}
 		return err
 	}

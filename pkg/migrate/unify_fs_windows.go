@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -133,10 +134,30 @@ func (r *unifyRoot) ReadFile(name string) ([]byte, error) {
 }
 
 func (r *unifyRoot) MkdirAll(name string, mode os.FileMode) error {
-	if err := r.check(name); err != nil {
-		return err
+	if name == "." || name == "" {
+		return nil
 	}
-	return r.root.MkdirAll(name, mode)
+	if !fs.ValidPath(filepath.ToSlash(name)) {
+		return fs.ErrInvalid
+	}
+	current := ""
+	for _, part := range strings.Split(filepath.ToSlash(name), "/") {
+		current = filepath.Join(current, part)
+		if err := r.check(current); err != nil {
+			return err
+		}
+		if err := r.root.MkdirAll(current, mode); err != nil {
+			if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTDIR) {
+				f, openErr := r.OpenFile(current, os.O_RDONLY, 0)
+				if openErr == nil {
+					f.Close()
+					return errUnifyDirectoryConflict
+				}
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *unifyRoot) Remove(name string) error {

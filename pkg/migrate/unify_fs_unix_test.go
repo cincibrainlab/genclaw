@@ -6,10 +6,41 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestUnifyCopyPropagatesSyncFailureBeforeLaterConflict(t *testing.T) {
+	base := t.TempDir()
+	if err := os.Mkdir(filepath.Join(base, "a"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "a", "conflict"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := unifyOpenRoot(base, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	// Even a sync error resembling a directory conflict is not a conflict.
+	syncFailure := unix.ENOTDIR
+	result := &Result{}
+	mkdir := func(path string, mode os.FileMode) error {
+		return root.mkdirAll(path, mode, func(int) error { return syncFailure })
+	}
+	err = unifyCopyWithMkdir(root, "a/conflict/item", strings.NewReader("data"), result, 0600, time.Time{}, true, mkdir)
+	if !errors.Is(err, syncFailure) || result.FilesSkipped != 0 {
+		t.Fatalf("sync error suppressed: err=%v result=%+v", err, result)
+	}
+	err = unifyCopyMode(root, "a/conflict/item", strings.NewReader("data"), result, 0600, time.Time{}, true)
+	if err != nil || result.FilesSkipped != 1 {
+		t.Fatalf("retry did not report conflict: err=%v result=%+v", err, result)
+	}
+}
 
 func TestUnifyMkdirAllSyncsParentsAndRetriesFailure(t *testing.T) {
 	root, err := unifyOpenRoot(t.TempDir(), false)

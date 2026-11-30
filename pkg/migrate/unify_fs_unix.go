@@ -141,6 +141,10 @@ func (r *unifyRoot) mkdirAll(path string, perm os.FileMode, syncDir func(int) er
 		}
 		next, err := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
+			var info unix.Stat_t
+			if errors.Is(err, unix.ENOTDIR) && unix.Fstatat(fd, part, &info, unix.AT_SYMLINK_NOFOLLOW) == nil && info.Mode&unix.S_IFMT == unix.S_IFREG {
+				return errUnifyDirectoryConflict
+			}
 			return err
 		}
 		unix.Close(fd)
