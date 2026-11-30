@@ -1,0 +1,443 @@
+package migrate
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Unify requires a trusted local filesystem and stopped legacy writers.
+func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (*Result, error) {
+	result := &Result{}
+	roots := []string{legacyRoot, userRoot, stateRoot}
+	var physicalRoots []string
+	for i, root := range roots {
+		if strings.TrimSpace(root) == "" {
+			return result, errors.New("empty migration root")
+		}
+		var err error
+		roots[i], err = filepath.Abs(root)
+		if err != nil {
+			return result, err
+		}
+		physical, err := unifyPhysicalPath(roots[i])
+		if err != nil {
+			return result, err
+		}
+		for j := 0; j < i; j++ {
+			if unifyWithin(roots[i], roots[j]) || unifyWithin(roots[j], roots[i]) || unifyWithin(physical, physicalRoots[j]) || unifyWithin(physicalRoots[j], physical) {
+				return result, errors.New("migration roots overlap")
+			}
+		}
+		physicalRoots = append(physicalRoots, physical)
+	}
+	legacyRoot, userRoot, stateRoot = roots[0], roots[1], roots[2]
+	source, err := unifyOpenRoot(legacyRoot, false)
+	if err != nil {
+		return result, err
+	}
+	defer source.Close()
+	configFile, err := source.OpenFile("config.json", os.O_RDONLY, 0)
+	if err != nil {
+		return result, errors.New("cannot read legacy config")
+	}
+	defer configFile.Close()
+	if !dryRun {
+		if err := unifyLock(configFile); err != nil {
+			return result, err
+		}
+		defer unifyUnlock(configFile)
+	}
+	data, err := io.ReadAll(configFile)
+	if err != nil {
+		return result, errors.New("cannot read legacy config")
+	}
+	data, _, err = unifyRewriteConfig(data, legacyRoot, userRoot)
+	if err != nil {
+		return result, err
+	}
+	err = source.walk(".", func(path string, entry fs.DirEntry) error {
+		f, err := source.OpenFile(path, os.O_RDONLY, 0)
+		if err != nil {
+			return err
+		}
+		f.Close()
+		return nil
+	})
+	if err != nil {
+		return result, err
+	}
+	if dryRun {
+		return result, nil
+	}
+	state, err := unifyOpenRoot(stateRoot, true)
+	if err != nil {
+		return result, err
+	}
+	defer state.Close()
+	user, err := unifyOpenRoot(userRoot, true)
+	if err != nil {
+		return result, err
+	}
+	defer user.Close()
+	lockRoots := []*unifyRoot{user, state}
+	if physicalRoots[1] > physicalRoots[2] {
+		lockRoots[0], lockRoots[1] = lockRoots[1], lockRoots[0]
+	}
+	for _, root := range lockRoots {
+		lock, err := unifyOpenLock(root)
+		if err != nil {
+			return result, err
+		}
+		defer lock.Close()
+		if err := unifyLock(lock); err != nil {
+			return result, err
+		}
+		defer unifyUnlock(lock)
+	}
+	if err := state.Remove(".unify-complete"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return result, err
+	}
+	if err := state.SyncDir("."); err != nil {
+		return result, err
+	}
+	existingConfig := false
+	configChanged := false
+	configDest, err := state.OpenFile("config.json", os.O_RDONLY, 0)
+	if err == nil {
+		existingConfig = true
+		data, err = io.ReadAll(configDest)
+		configDest.Close()
+		if err != nil {
+			return result, errors.New("cannot read destination config")
+		}
+		data, configChanged, err = unifyRewriteConfig(data, legacyRoot, userRoot)
+		if err != nil {
+			return result, err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return result, err
+	}
+	err = source.walk(".", func(path string, entry fs.DirEntry) error {
+		if path == "config.json" || path == ".unify-complete" || path == ".migration.lock" {
+			return nil
+		}
+		file, err := source.OpenFile(path, os.O_RDONLY, 0)
+		if err != nil {
+			return err
+		}
+		info, err := file.Stat()
+		if err != nil {
+			file.Close()
+			return err
+		}
+		target, name := state, path
+		workspaceName, relative := "", ""
+		if strings.HasPrefix(path, "workspace/") {
+			workspaceName, relative = "default", strings.TrimPrefix(path, "workspace/")
+		} else if strings.HasPrefix(path, "workspaces/") {
+			workspaceName, relative, _ = strings.Cut(strings.TrimPrefix(path, "workspaces/"), "/")
+		}
+		if workspaceName != "" && relative != "" {
+			if relative == "state.json" {
+				prefix := strings.TrimSuffix(path, "state.json")
+				newer, statErr := source.OpenFile(prefix+"state/state.json", os.O_RDONLY, 0)
+				if statErr == nil {
+					newer.Close()
+					file.Close()
+					result.FilesSkipped++
+					result.Warnings = append(result.Warnings, "skipped older workspace state: "+path)
+					return nil
+				}
+				if !errors.Is(statErr, fs.ErrNotExist) {
+					file.Close()
+					return statErr
+				}
+				relative = "state/state.json"
+			}
+			part, _, _ := strings.Cut(relative, "/")
+			switch part {
+			case "sessions", "state", "inbound", "hooks", ".venv", "heartbeat.log":
+				id := workspaceName
+				if workspaceName != "default" {
+					hash := sha256.Sum256([]byte(filepath.Join(userRoot, "workspaces", workspaceName)))
+					id = hex.EncodeToString(hash[:])
+				}
+				name = filepath.Join("workspaces", id, relative)
+			default:
+				target = user
+				name = filepath.Join("workspaces", workspaceName, relative)
+			}
+		} else {
+			part, _, _ := strings.Cut(path, "/")
+			switch part {
+			case "profile", "skills", "templates", "backups", "addons":
+				target = user
+			}
+		}
+		bytes, err := io.ReadAll(file)
+		file.Close()
+		if err != nil {
+			return err
+		}
+		if path == "auth.json" {
+			mode := info.Mode().Perm() & 0600
+			if mode&0400 == 0 {
+				return errors.New("legacy auth must be readable by its owner")
+			}
+			existingFile, statErr := state.OpenFile(path, os.O_RDONLY, 0)
+			if statErr == nil {
+				existing, statErr := existingFile.Stat()
+				existingFile.Close()
+				if statErr != nil {
+					return statErr
+				}
+				if info.ModTime().After(existing.ModTime()) {
+					return unifyReplaceMode(state, path, bytes, result, mode, info.ModTime())
+				}
+			} else if !errors.Is(statErr, fs.ErrNotExist) {
+				return statErr
+			}
+			return unifyCopyMode(target, name, bytes, result, mode, info.ModTime())
+		}
+		mode := info.Mode().Perm()&0700 | 0400
+		return unifyCopyMode(target, name, bytes, result, mode, time.Time{})
+	})
+	if err != nil {
+		return result, err
+	}
+	if !existingConfig {
+		err = unifyCopy(state, "config.json", data, result)
+		result.ConfigMigrated = err == nil
+	} else if !configChanged {
+		result.FilesSkipped++
+	} else {
+		err = unifyReplace(state, "config.json", data, result)
+		result.ConfigMigrated = err == nil
+	}
+	if err != nil {
+		return result, err
+	}
+	err = unifyCopy(state, ".unify-complete", []byte("1\n"), &Result{})
+	return result, err
+}
+
+func unifyOpenLock(root *unifyRoot) (*os.File, error) {
+	return root.OpenFile(".migration.lock", os.O_CREATE|os.O_RDWR, 0600)
+}
+
+func unifyRewriteConfig(data []byte, legacyRoot, userRoot string) ([]byte, bool, error) {
+	var config map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if !json.Valid(data) || decoder.Decode(&config) != nil || config == nil {
+		return nil, false, errors.New("invalid migration config")
+	}
+	agents, _ := config["agents"].(map[string]any)
+	defaults, _ := agents["defaults"].(map[string]any)
+	changed := false
+	rewrite := func(fields map[string]any, key string) {
+		workspace, ok := fields[key].(string)
+		if !ok {
+			return
+		}
+		workspace = filepath.Clean(expandHome(workspace))
+		if workspace == filepath.Join(legacyRoot, "workspace") {
+			fields[key] = filepath.Join(userRoot, "workspaces", "default")
+			changed = true
+		} else if rel, err := filepath.Rel(filepath.Join(legacyRoot, "workspaces"), workspace); err == nil &&
+			rel != "." && rel != ".." && !strings.Contains(rel, string(filepath.Separator)) {
+			fields[key] = filepath.Join(userRoot, "workspaces", rel)
+			changed = true
+		}
+	}
+	rewrite(defaults, "workspace")
+	rewrite(defaults, "shared_workspace")
+	routing, _ := config["routing"].(map[string]any)
+	mappings, _ := routing["mappings"].([]any)
+	for _, value := range mappings {
+		mapping, _ := value.(map[string]any)
+		rewrite(mapping, "workspace")
+	}
+	if !changed {
+		return data, false, nil
+	}
+	updated, err := json.MarshalIndent(config, "", "  ")
+	return updated, true, err
+}
+
+func unifyReplace(root *unifyRoot, name string, data []byte, result *Result) error {
+	return unifyReplaceMode(root, name, data, result, 0600, time.Time{})
+}
+
+func unifyReplaceMode(root *unifyRoot, name string, data []byte, result *Result, mode os.FileMode, modTime time.Time) error {
+	original, err := root.OpenFile(name, os.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	info, err := original.Stat()
+	if err != nil {
+		original.Close()
+		return err
+	}
+	old, err := io.ReadAll(original)
+	original.Close()
+	if err != nil {
+		return err
+	}
+	backup := name + ".bak"
+	for i := 1; ; i++ {
+		f, err := root.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if errors.Is(err, fs.ErrExist) {
+			backup = fmt.Sprintf("%s.%d.bak", name, i)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := f.Chmod(info.Mode().Perm() & 0600); err != nil {
+			f.Close()
+			_ = root.Remove(backup)
+			return err
+		}
+		_, writeErr := f.Write(old)
+		syncErr := f.Sync()
+		closeErr := f.Close()
+		if writeErr != nil || syncErr != nil || closeErr != nil {
+			_ = root.Remove(backup)
+			return errors.Join(writeErr, syncErr, closeErr)
+		}
+		break
+	}
+	result.BackupsCreated++
+	if err := root.SyncDir("."); err != nil {
+		return err
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	temp := ".migration-" + hex.EncodeToString(nonce[:])
+	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(temp)
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		return err
+	}
+	_, writeErr := f.Write(data)
+	if writeErr == nil && !modTime.IsZero() {
+		writeErr = root.Chtimes(temp, modTime)
+	}
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if writeErr != nil || syncErr != nil || closeErr != nil {
+		return errors.Join(writeErr, syncErr, closeErr)
+	}
+	if err := root.Rename(temp, name); err != nil {
+		return err
+	}
+	if err := root.SyncDir("."); err != nil {
+		return err
+	}
+	result.FilesCopied++
+	return nil
+}
+
+func unifyWithin(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func unifyPhysicalPath(path string) (string, error) {
+	current := path
+	for {
+		resolved, err := filepath.EvalSymlinks(current)
+		if err == nil {
+			rel, err := filepath.Rel(current, path)
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(resolved, rel), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", err
+		}
+		current = parent
+	}
+}
+
+// unifyCopy creates a private file without replacing an existing destination.
+func unifyCopy(root *unifyRoot, name string, data []byte, result *Result) error {
+	return unifyCopyMode(root, name, data, result, 0600, time.Time{})
+}
+
+func unifyCopyMode(root *unifyRoot, name string, data []byte, result *Result, mode os.FileMode, modTime time.Time) error {
+	destination := name
+	if err := root.MkdirAll(filepath.Dir(name), 0700); err != nil {
+		return err
+	}
+	parent, err := root.Subdir(filepath.Dir(name))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	root = parent
+	name = filepath.Base(name)
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	temp := ".migration-" + hex.EncodeToString(nonce[:])
+	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(temp)
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		return err
+	}
+	_, writeErr := f.Write(data)
+	if writeErr == nil && !modTime.IsZero() {
+		writeErr = root.Chtimes(temp, modTime)
+	}
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if writeErr != nil || syncErr != nil || closeErr != nil {
+		return errors.Join(writeErr, syncErr, closeErr)
+	}
+	if err := root.Link(temp, name); errors.Is(err, fs.ErrExist) {
+		existing, statErr := root.OpenFile(name, os.O_RDONLY, 0)
+		if statErr != nil {
+			return fmt.Errorf("unsafe destination: %s", name)
+		}
+		existing.Close()
+		result.FilesSkipped++
+		result.Warnings = append(result.Warnings, "skipped existing file: "+destination)
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := root.SyncDir(filepath.Dir(name)); err != nil {
+		return err
+	}
+	result.FilesCopied++
+	return nil
+}
