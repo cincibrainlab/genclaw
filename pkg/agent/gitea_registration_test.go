@@ -76,3 +76,31 @@ func TestNativeMCPOptInNeverFallsBackToCLI(t *testing.T) {
 		t.Fatal("native mode registered the legacy fixed inventory")
 	}
 }
+
+func TestLocalDMOnlyRegistryDoesNotExposeShellOrLegacyTools(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Channels.Discord.LocalDMOnly = true
+	cfg.Tools.NativeMCP.Enabled = true
+	registry := createToolRegistry(t.TempDir(), true, cfg, bus.NewMessageBus(), ToolProfileDefault)
+	if _, ok := registry.Get("atomicqms_mcp"); !ok {
+		t.Fatal("native MCP tool missing")
+	}
+	for _, name := range []string{"exec", "read_file", "web_fetch", "message"} {
+		if _, ok := registry.Get(name); ok {
+			t.Fatalf("local DM-only mode exposes %s", name)
+		}
+	}
+	side := createToolRegistry(t.TempDir(), true, cfg, bus.NewMessageBus(), ToolProfileSideLane)
+	if _, ok := side.Get("atomicqms_mcp"); ok {
+		t.Fatal("side lane exposed mixed MCP operations")
+	}
+	cfg.Agents.Defaults.Workspace = t.TempDir()
+	loop := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
+	defer loop.Stop()
+	loop.RegisterTool(&identityProbe{results: make(chan string, 1)})
+	for _, name := range []string{"exec", "spawn", "subagent", "identity_probe"} {
+		if _, ok := loop.tools.Get(name); ok {
+			t.Fatalf("local DM-only loop exposed %s", name)
+		}
+	}
+}

@@ -60,7 +60,39 @@ Use only the disposable, OAuth-only, no-static-token MCP endpoint. The tool
 probes for a 401 without credentials before admission, which is necessary but
 does not prove the server cannot fall back to a static credential.
 
-No live Fluxer messages are authorized until the coordinator confirms safety.
+For a separate non-admin test bot, add the following to the same config using
+the operator-confirmed Fluxer compatibility origin and a single test user:
+
+```json
+{
+  "channels": {
+    "discord": {
+      "enabled": true,
+      "local_dm_only": true,
+      "local_user_id": "<linked-test-user-id>",
+      "local_bot_id": "<separate-test-bot-id>",
+      "api_endpoint": "https://<confirmed-fluxer-host>/discord-compat/",
+      "gateway_url": "wss://<confirmed-fluxer-host>/discord-compat/gateway"
+    }
+  }
+}
+```
+
+Provide the **separate test bot token** privately via
+`PICOCLAW_CHANNELS_DISCORD_TOKEN`, not in the config or chat. This mode rejects
+the identified shared-admin bot ID, verifies the token's bot ID before opening
+the gateway, disables other channels and slash commands, and accepts or sends
+only a verified one-to-one DM with the configured user. Interactions and edited
+messages are ignored; typing, history, attachments, progress and replies are
+guarded. The model-facing registry contains only the native MCP tool, and has
+no shell, file, subagent, or arbitrary web tools. The test bot must not be in
+any guild, and must not be the running production bot. Test-mode endpoint
+rewriting is scoped to its session; the confirmed API and gateway must share an
+origin and use HTTPS/WSS, except literal loopback HTTP/WS for mock tests.
+
+No live connection or message was made by this change. After the owner
+authorizes a test connection and confirms the separate bot and endpoint,
+only a one-to-one DM with the configured user is permitted.
 After that gate, an authenticated personal bot DM can invoke the tool; omit
 `tool` to discover names, or provide `tool` and an `arguments` object to call
 one. `project_read` and `create_or_update_file` are blocked. Unknown tools,

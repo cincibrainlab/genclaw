@@ -59,6 +59,7 @@ type AgentLoop struct {
 	hooks           *hooks.Dispatcher
 	hookAuditPath   string
 	localMode       bool
+	localDMOnly     bool
 	localBackend    string
 	toolProfile     ToolProfile
 	turnCounter     uint64
@@ -194,6 +195,15 @@ var localPrefetchCitationKeywords = []string{
 // This is shared between main agent and subagents.
 func createToolRegistry(workspace string, restrict bool, cfg *config.Config, msgBus *bus.MessageBus, profile ToolProfile) *tools.ToolRegistry {
 	registry := tools.NewToolRegistry()
+	if cfg.Channels.Discord.LocalDMOnly {
+		if cfg.Tools.NativeMCP.Enabled {
+			registry.Register(tools.NewNativePrototypeTool(cfg.Tools.NativeMCP.Endpoint, cfg.Tools.NativeMCP.ConnectorSocket, cfg.Tools.NativeMCP.ControlKeyFile))
+		}
+		if profile.isSideLane() {
+			return registry.Filtered(tools.ReadOnlyCompatibleTool)
+		}
+		return registry
+	}
 
 	sharedWorkspace := cfg.SharedWorkspacePath()
 	sharedReadOnly := cfg.Agents.Defaults.SharedWorkspaceReadOnly
@@ -358,7 +368,7 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 	profile := opts.ToolProfile.normalized()
 	toolsRegistry := createToolRegistry(workspace, restrict, cfg, msgBus, profile)
 
-	if profile == ToolProfileDefault {
+	if profile == ToolProfileDefault && !cfg.Channels.Discord.LocalDMOnly {
 		// Create subagent manager with its own tool registry
 		subagentManager := tools.NewSubagentManager(provider, cfg.Agents.Defaults.Model, workspace, msgBus, cfg.Agents.Defaults.MaxToolIterations)
 		if cfg.EffectiveMode() == config.ModePhi {
@@ -453,6 +463,7 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 	}
 
 	return &AgentLoop{
+		localDMOnly:     cfg.Channels.Discord.LocalDMOnly,
 		bus:             msgBus,
 		provider:        provider,
 		workspace:       workspace,
@@ -658,6 +669,9 @@ func (al *AgentLoop) publishFinalResponseWithError(ctx context.Context, msg bus.
 }
 
 func (al *AgentLoop) RegisterTool(tool tools.Tool) {
+	if al.localDMOnly {
+		return
+	}
 	al.tools.Register(tool)
 }
 

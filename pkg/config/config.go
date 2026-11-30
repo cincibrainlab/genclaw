@@ -181,10 +181,15 @@ type DiscordArchiveConfig struct {
 }
 
 type DiscordConfig struct {
-	Enabled   bool                 `json:"enabled" env:"PICOCLAW_CHANNELS_DISCORD_ENABLED"`
-	Token     string               `json:"token" env:"PICOCLAW_CHANNELS_DISCORD_TOKEN"`
-	AllowFrom FlexibleStringSlice  `json:"allow_from" env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_FROM"`
-	Archive   DiscordArchiveConfig `json:"archive"`
+	Enabled     bool                 `json:"enabled" env:"PICOCLAW_CHANNELS_DISCORD_ENABLED"`
+	Token       string               `json:"token" env:"PICOCLAW_CHANNELS_DISCORD_TOKEN"`
+	AllowFrom   FlexibleStringSlice  `json:"allow_from" env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_FROM"`
+	Archive     DiscordArchiveConfig `json:"archive"`
+	LocalDMOnly bool                 `json:"local_dm_only" env:"PICOCLAW_CHANNELS_DISCORD_LOCAL_DM_ONLY"`
+	LocalUserID string               `json:"local_user_id" env:"PICOCLAW_CHANNELS_DISCORD_LOCAL_USER_ID"`
+	LocalBotID  string               `json:"local_bot_id" env:"PICOCLAW_CHANNELS_DISCORD_LOCAL_BOT_ID"`
+	APIEndpoint string               `json:"api_endpoint" env:"PICOCLAW_CHANNELS_DISCORD_API_ENDPOINT"`
+	GatewayURL  string               `json:"gateway_url" env:"PICOCLAW_CHANNELS_DISCORD_GATEWAY_URL"`
 }
 
 type MaixCamConfig struct {

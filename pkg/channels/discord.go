@@ -87,6 +87,9 @@ func NewDiscordChannel(cfg config.DiscordConfig, messageBus *bus.MessageBus) (*D
 	if err != nil {
 		return nil, fmt.Errorf("failed to create discord session: %w", err)
 	}
+	if err := configureDiscordLocalSession(session, cfg); err != nil {
+		return nil, err
+	}
 	// Explicitly request message-content events for gateway delivery in guild channels.
 	// DiscordGo defaults to IntentsAllWithoutPrivileged, which excludes MessageContent.
 	session.Identify.Intents = discordgo.IntentsAllWithoutPrivileged | discordgo.IntentsMessageContent
@@ -236,6 +239,9 @@ func (c *DiscordChannel) SetSlashSkillCatalogCallback(cb func(channelID, guildID
 // Messages are returned in reverse chronological order (newest first) by the API;
 // the caller is responsible for reversing if chronological order is needed.
 func (c *DiscordChannel) GetChannelMessages(channelID string, limit int, beforeID string) ([]*discordgo.Message, error) {
+	if !c.localPersonalDM(channelID) {
+		return nil, errors.New("local bot allows only the configured personal DM")
+	}
 	if c.session == nil {
 		return nil, fmt.Errorf("discord session not available")
 	}
@@ -257,6 +263,12 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 	c.session.AddHandler(c.handleMessageUpdate)
 	c.session.AddHandler(c.handleInteractionCreate)
 
+	if c.config.LocalDMOnly {
+		bot, err := c.session.User("@me")
+		if err != nil || bot == nil || !bot.Bot || bot.ID != c.config.LocalBotID || bot.ID == "1572071907132440576" {
+			return errors.New("local DM-only bot identity could not be verified")
+		}
+	}
 	if err := c.session.Open(); err != nil {
 		// Graceful fallback for deployments where Message Content intent is not granted.
 		// Keep bot online instead of hard-failing startup.
@@ -290,10 +302,12 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 		"username": botUser.Username,
 		"user_id":  botUser.ID,
 	})
-	if err := c.ensureSlashCommands(); err != nil {
-		logger.WarnCF("discord", "Failed to sync Discord slash commands", map[string]any{
-			"error": err.Error(),
-		})
+	if !c.config.LocalDMOnly {
+		if err := c.ensureSlashCommands(); err != nil {
+			logger.WarnCF("discord", "Failed to sync Discord slash commands", map[string]any{
+				"error": err.Error(),
+			})
+		}
 	}
 
 	return nil
@@ -656,6 +670,9 @@ func skillSlashContent(name, prompt string) string {
 }
 
 func (c *DiscordChannel) ensureSlashCommands() error {
+	if c.config.LocalDMOnly {
+		return nil
+	}
 	if strings.TrimSpace(c.botUserID) == "" {
 		return fmt.Errorf("bot user id is empty")
 	}
@@ -699,6 +716,9 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 }
 
 func (c *DiscordChannel) handleInteractionCreate(_ *discordgo.Session, i *discordgo.InteractionCreate) {
+	if c.config.LocalDMOnly {
+		return
+	}
 	if i == nil || i.Interaction == nil {
 		return
 	}
@@ -729,7 +749,7 @@ func (c *DiscordChannel) handleInteractionCreate(_ *discordgo.Session, i *discor
 }
 
 func (c *DiscordChannel) respondInteractionMessage(i *discordgo.Interaction, content string) {
-	if c.interactionRespondFn == nil {
+	if c.config.LocalDMOnly || c.interactionRespondFn == nil {
 		return
 	}
 	_ = c.interactionRespondFn(i, &discordgo.InteractionResponse{
@@ -742,7 +762,7 @@ func (c *DiscordChannel) respondInteractionMessage(i *discordgo.Interaction, con
 }
 
 func (c *DiscordChannel) deferInteraction(i *discordgo.Interaction) error {
-	if c.interactionRespondFn == nil {
+	if c.config.LocalDMOnly || c.interactionRespondFn == nil {
 		return fmt.Errorf("interaction responder not configured")
 	}
 	return c.interactionRespondFn(i, &discordgo.InteractionResponse{
@@ -754,7 +774,7 @@ func (c *DiscordChannel) deferInteraction(i *discordgo.Interaction) error {
 }
 
 func (c *DiscordChannel) editDeferredInteractionMessage(i *discordgo.Interaction, content string) {
-	if c.interactionEditFn == nil {
+	if c.config.LocalDMOnly || c.interactionEditFn == nil {
 		logger.WarnC("discord", "Interaction edit responder not configured")
 		return
 	}
@@ -904,7 +924,7 @@ func (c *DiscordChannel) handleThemeInteraction(i *discordgo.InteractionCreate, 
 }
 
 func (c *DiscordChannel) respondInteractionEphemeral(interaction *discordgo.Interaction, content string) {
-	if c.interactionRespondFn == nil {
+	if c.config.LocalDMOnly || c.interactionRespondFn == nil {
 		return
 	}
 	c.interactionRespondFn(interaction, &discordgo.InteractionResponse{
@@ -931,6 +951,10 @@ func (c *DiscordChannel) handleMessageUpdate(s *discordgo.Session, m *discordgo.
 // When editOnly is true the message is silently dropped unless it mentions the bot.
 func (c *DiscordChannel) processIncomingMessage(s *discordgo.Session, m *discordgo.Message, editOnly bool) {
 	if m.Author == nil {
+		return
+	}
+	if c.config.LocalDMOnly && (s == nil || s != c.session || editOnly || m.GuildID != "" || m.WebhookID != "" ||
+		m.Author.Bot || m.Author.ID != c.config.LocalUserID || !c.localPersonalDM(m.ChannelID)) {
 		return
 	}
 
@@ -1158,6 +1182,9 @@ func (c *DiscordChannel) downloadAttachment(url, filename string) string {
 }
 
 func (c *DiscordChannel) sendMessage(channelID string, msg bus.OutboundMessage) error {
+	if !c.localPersonalDM(channelID) {
+		return errors.New("local bot allows only the configured personal DM")
+	}
 	if c.sendMessageFn != nil {
 		return c.sendMessageFn(channelID, msg)
 	}
@@ -1169,6 +1196,9 @@ func (c *DiscordChannel) sendMessage(channelID string, msg bus.OutboundMessage) 
 }
 
 func (c *DiscordChannel) sendProgressMessage(channelID string, msg bus.OutboundMessage) (string, error) {
+	if !c.localPersonalDM(channelID) {
+		return "", errors.New("local bot allows only the configured personal DM")
+	}
 	if c.sendProgressMessageFn != nil {
 		return c.sendProgressMessageFn(channelID, msg)
 	}
@@ -1189,6 +1219,9 @@ func (c *DiscordChannel) sendProgressMessage(channelID string, msg bus.OutboundM
 }
 
 func (c *DiscordChannel) editProgressMessage(channelID, messageID string, msg bus.OutboundMessage) error {
+	if !c.localPersonalDM(channelID) {
+		return errors.New("local bot allows only the configured personal DM")
+	}
 	if c.editMessageFn != nil {
 		return c.editMessageFn(channelID, messageID, msg)
 	}
@@ -1200,6 +1233,9 @@ func (c *DiscordChannel) editProgressMessage(channelID, messageID string, msg bu
 }
 
 func (c *DiscordChannel) sendFile(channelID, content string, attachment bus.OutboundAttachment) error {
+	if !c.localPersonalDM(channelID) {
+		return errors.New("local bot allows only the configured personal DM")
+	}
 	if c.sendFileFn != nil {
 		return c.sendFileFn(channelID, content, attachment)
 	}
@@ -1266,6 +1302,9 @@ func discordEmbeds(embeds []bus.OutboundEmbed) []*discordgo.MessageEmbed {
 }
 
 func (c *DiscordChannel) sendTyping(channelID string) error {
+	if !c.localPersonalDM(channelID) {
+		return errors.New("local bot allows only the configured personal DM")
+	}
 	if c.sendTypingFn != nil {
 		return c.sendTypingFn(channelID)
 	}
