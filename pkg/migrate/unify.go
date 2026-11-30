@@ -21,33 +21,17 @@ import (
 // Unify requires a trusted local filesystem and stopped legacy writers.
 func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retErr error) {
 	result := &Result{}
-	roots := []string{legacyRoot, userRoot, stateRoot}
-	var physicalRoots []string
-	for i, root := range roots {
-		if strings.TrimSpace(root) == "" {
-			return result, errors.New("empty migration root")
-		}
-		var err error
-		roots[i], err = filepath.Abs(root)
-		if err != nil {
-			return result, err
-		}
-		physical, err := unifyPhysicalPath(roots[i])
-		if err != nil {
-			return result, err
-		}
-		for j := 0; j < i; j++ {
-			if unifyWithin(roots[i], roots[j]) || unifyWithin(roots[j], roots[i]) || unifyWithin(physical, physicalRoots[j]) || unifyWithin(physicalRoots[j], physical) {
-				return result, errors.New("migration roots overlap")
-			}
-		}
-		physicalRoots = append(physicalRoots, physical)
+	roots, physicalRoots, err := unifyRoots(legacyRoot, userRoot, stateRoot)
+	if err != nil {
+		return result, err
 	}
 	legacyRoot, userRoot, stateRoot = roots[0], roots[1], roots[2]
 	preflight := true
 	defer func() {
 		if !dryRun && preflight && retErr != nil {
-			retErr = errors.Join(retErr, unifyInvalidateExistingMarker(stateRoot))
+			if err := unifyInvalidateExistingMarker(stateRoot); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("invalidate completion marker: %w", err))
+			}
 		}
 	}()
 	source, err := unifyOpenRoot(legacyRoot, false)
@@ -70,7 +54,7 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 	if err != nil {
 		return result, errors.New("cannot read legacy config")
 	}
-	data, _, err = unifyRewriteConfig(data, legacyRoot, userRoot)
+	data, _, routedDirs, err := unifyRewriteConfig(data, legacyRoot, userRoot)
 	if err != nil {
 		return result, err
 	}
@@ -149,7 +133,7 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 		if err != nil {
 			return result, errors.New("cannot read destination config")
 		}
-		data, configChanged, err = unifyRewriteConfig(data, legacyRoot, userRoot)
+		data, configChanged, routedDirs, err = unifyRewriteConfig(data, legacyRoot, userRoot)
 		if err != nil {
 			return result, err
 		}
@@ -244,6 +228,11 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 	if err != nil {
 		return result, err
 	}
+	for _, dir := range routedDirs {
+		if err := user.MkdirAll(dir, 0700); err != nil {
+			return result, fmt.Errorf("create routed workspace: %w", err)
+		}
+	}
 	if _, err := appconfig.ParseConfig(data); err != nil {
 		return result, errors.New("migrated config is not usable")
 	}
@@ -259,12 +248,82 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 	if err != nil {
 		return result, err
 	}
-	marker, err := json.Marshal(physicalRoots)
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return result, err
+	}
+	marker, err := json.Marshal(append(physicalRoots, hex.EncodeToString(nonce[:])))
 	if err != nil {
 		return result, err
 	}
 	err = unifyCopy(state, ".unify-complete", marker, &Result{})
+	if err == nil {
+		result.unifyReceipt = string(marker)
+	}
 	return result, err
+}
+
+func unifyRoots(legacyRoot, userRoot, stateRoot string) ([]string, []string, error) {
+	roots := []string{legacyRoot, userRoot, stateRoot}
+	var physicalRoots []string
+	for i, root := range roots {
+		if strings.TrimSpace(root) == "" {
+			return nil, nil, errors.New("empty migration root")
+		}
+		var err error
+		roots[i], err = filepath.Abs(root)
+		if err != nil {
+			return nil, nil, err
+		}
+		physical, err := unifyPhysicalPath(roots[i])
+		if err != nil {
+			return nil, nil, err
+		}
+		for j := 0; j < i; j++ {
+			if unifyWithin(roots[i], roots[j]) || unifyWithin(roots[j], roots[i]) || unifyWithin(physical, physicalRoots[j]) || unifyWithin(physicalRoots[j], physical) {
+				return nil, nil, errors.New("migration roots overlap")
+			}
+		}
+		physicalRoots = append(physicalRoots, physical)
+	}
+	return roots, physicalRoots, nil
+}
+
+// VerifyUnifyCompletion verifies the marker against the roots and result of
+// the current successful, non-dry-run Unify call. Never reuse an earlier
+// result after any later attempt; its marker may be impossible to remove.
+// Callers must first check Unify's error. Marker existence alone is not proof.
+func VerifyUnifyCompletion(legacyRoot, userRoot, stateRoot string, result *Result) error {
+	roots, physical, err := unifyRoots(legacyRoot, userRoot, stateRoot)
+	if err != nil {
+		return err
+	}
+	if result == nil || result.unifyReceipt == "" {
+		return errors.New("no successful migration attempt")
+	}
+	var marker []string
+	if json.Unmarshal([]byte(result.unifyReceipt), &marker) != nil || len(marker) != 4 ||
+		marker[0] != physical[0] || marker[1] != physical[1] || marker[2] != physical[2] {
+		return errors.New("migration receipt does not match roots")
+	}
+	state, err := unifyOpenRoot(roots[2], false)
+	if err != nil {
+		return err
+	}
+	defer state.Close()
+	f, err := state.OpenFile(".unify-complete", os.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(result.unifyReceipt)+1)))
+	if err != nil {
+		return err
+	}
+	if string(data) != result.unifyReceipt {
+		return errors.New("migration completion marker does not match attempt")
+	}
+	return nil
 }
 
 // The marker describes the latest attempt for a state root, not a reusable
@@ -297,47 +356,53 @@ func unifyOpenLock(root *unifyRoot) (*os.File, error) {
 	return root.OpenFile(".migration.lock", os.O_CREATE|os.O_RDWR, 0600)
 }
 
-func unifyRewriteConfig(data []byte, legacyRoot, userRoot string) ([]byte, bool, error) {
+func unifyRewriteConfig(data []byte, legacyRoot, userRoot string) ([]byte, bool, []string, error) {
 	var config map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	if !json.Valid(data) || decoder.Decode(&config) != nil || config == nil {
-		return nil, false, errors.New("invalid migration config")
+		return nil, false, nil, errors.New("invalid migration config")
 	}
 	if _, err := appconfig.ParseConfig(data); err != nil {
-		return nil, false, errors.New("invalid migration config")
+		return nil, false, nil, errors.New("invalid migration config")
 	}
 	agents, _ := config["agents"].(map[string]any)
 	defaults, _ := agents["defaults"].(map[string]any)
 	changed := false
-	rewrite := func(fields map[string]any, key string) {
+	rewrite := func(fields map[string]any, key string) string {
 		workspace, ok := fields[key].(string)
 		if !ok {
-			return
+			return ""
 		}
 		workspace = filepath.Clean(expandHome(workspace))
 		if workspace == filepath.Join(legacyRoot, "workspace") {
 			fields[key] = filepath.Join(userRoot, "workspaces", "default")
 			changed = true
+			return filepath.Join("workspaces", "default")
 		} else if rel, err := filepath.Rel(filepath.Join(legacyRoot, "workspaces"), workspace); err == nil &&
 			rel != "." && rel != ".." && !strings.Contains(rel, string(filepath.Separator)) {
 			fields[key] = filepath.Join(userRoot, "workspaces", rel)
 			changed = true
+			return filepath.Join("workspaces", rel)
 		}
+		return ""
 	}
 	rewrite(defaults, "workspace")
 	rewrite(defaults, "shared_workspace")
 	routing, _ := config["routing"].(map[string]any)
 	mappings, _ := routing["mappings"].([]any)
+	var routedDirs []string
 	for _, value := range mappings {
 		mapping, _ := value.(map[string]any)
-		rewrite(mapping, "workspace")
+		if dir := rewrite(mapping, "workspace"); dir != "" {
+			routedDirs = append(routedDirs, dir)
+		}
 	}
 	if !changed {
-		return data, false, nil
+		return data, false, routedDirs, nil
 	}
 	updated, err := json.MarshalIndent(config, "", "  ")
-	return updated, true, err
+	return updated, true, routedDirs, err
 }
 
 func unifyReplace(root *unifyRoot, name string, data []byte, result *Result) error {

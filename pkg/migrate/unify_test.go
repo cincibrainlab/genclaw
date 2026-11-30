@@ -18,6 +18,186 @@ import (
 	"github.com/sipeed/picoclaw/pkg/paths"
 )
 
+func TestVerifyUnifyCompletionRequiresSuccessfulMatchingAttempt(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Unify(legacy, user, state, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyUnifyCompletion(legacy, user, state, result); err != nil {
+		t.Fatal(err)
+	}
+	overlap := filepath.Join(legacy, "nested")
+	failed, err := Unify(legacy, overlap, state, false)
+	if err == nil {
+		t.Fatal("overlapping roots accepted")
+	}
+	if _, err := os.Stat(filepath.Join(state, ".unify-complete")); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyUnifyCompletion(legacy, overlap, state, result); err == nil {
+		t.Fatal("overlapping roots trusted marker")
+	}
+	if err := VerifyUnifyCompletion(legacy, user, state, failed); err == nil {
+		t.Fatal("failed attempt trusted old marker")
+	}
+	if err := VerifyUnifyCompletion(legacy, user, state, &Result{}); err == nil {
+		t.Fatal("unissued result trusted old marker")
+	}
+	if _, err := os.Stat(overlap); !os.IsNotExist(err) {
+		t.Fatalf("invalid root was modified: %v", err)
+	}
+	next, err := Unify(legacy, user, state, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyUnifyCompletion(legacy, user, state, result); err == nil {
+		t.Fatal("previous attempt trusted newer marker")
+	}
+	if err := VerifyUnifyCompletion(legacy, user, state, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, ".unify-complete"), []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyUnifyCompletion(legacy, user, state, next); err == nil {
+		t.Fatal("corrupt marker accepted")
+	}
+}
+
+func TestVerifyUnifyCompletionRejectsFailedMarkerInvalidation(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(legacy, "config.json")
+	if err := os.WriteFile(config, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unify(legacy, user, state, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(`{"agents":"invalid"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(state, ".migration.lock")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Unify(legacy, user, state, false)
+	if err == nil || !strings.Contains(err.Error(), "invalid") || !strings.Contains(err.Error(), "invalidate completion marker") {
+		t.Fatalf("missing invalidation error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, ".unify-complete")); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyUnifyCompletion(legacy, user, state, result); err == nil {
+		t.Fatal("failed attempt trusted stale marker")
+	}
+}
+
+func TestVerifyUnifyCompletionRejectsFailedMarkerRemoval(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix directory permissions required")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove files from a read-only directory")
+	}
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(legacy, "config.json")
+	if err := os.WriteFile(config, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unify(legacy, user, state, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(`{"agents":"invalid"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(state, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(state, 0700) })
+	result, err := Unify(legacy, user, state, false)
+	if err == nil || !strings.Contains(err.Error(), "invalidate completion marker") {
+		t.Fatalf("missing removal failure: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, ".unify-complete")); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyUnifyCompletion(legacy, user, state, result); err == nil {
+		t.Fatal("failed attempt trusted stale marker")
+	}
+}
+
+func TestUnifyCreatesRoutedWorkspaceWithoutUserFiles(t *testing.T) {
+	for _, named := range []bool{false, true} {
+		for _, managed := range []bool{false, true} {
+			for _, destinationConfig := range []bool{false, true} {
+				t.Run(fmt.Sprintf("named=%v/managed=%v/destination=%v", named, managed, destinationConfig), func(t *testing.T) {
+					base := t.TempDir()
+					legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+					old, name := filepath.Join(legacy, "workspace"), "default"
+					if named {
+						old, name = filepath.Join(legacy, "workspaces", "research"), "research"
+					}
+					if err := os.MkdirAll(old, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if managed {
+						if err := os.MkdirAll(filepath.Join(old, "sessions"), 0700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(old, "sessions", "chat.json"), []byte("session"), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					config := `{"routing":{"mappings":[{"channel":"telegram","chat_id":"1","allowed_senders":["1"],"workspace":` + strconv.Quote(old) + `}]}}`
+					sourceConfig := config
+					if destinationConfig {
+						sourceConfig = `{}`
+						if err := os.MkdirAll(state, 0700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(state, "config.json"), []byte(config), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte(sourceConfig), 0600); err != nil {
+						t.Fatal(err)
+					}
+					result, err := Unify(legacy, user, state, false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := VerifyUnifyCompletion(legacy, user, state, result); err != nil {
+						t.Fatal(err)
+					}
+					info, err := os.Stat(filepath.Join(user, "workspaces", name))
+					if err != nil || !info.IsDir() {
+						t.Fatalf("missing routed workspace: %v", err)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestUnifyNamedWorkspaceUsesCanonicalStateHelper(t *testing.T) {
 	base := t.TempDir()
 	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "custom-user"), filepath.Join(base, "custom-state")
@@ -908,7 +1088,7 @@ func TestUnifyDoesNotImportLegacyCompletionMarker(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if err != nil || json.Unmarshal(data, &marker) != nil || len(marker) != 3 || marker[i] != physical {
+		if err != nil || json.Unmarshal(data, &marker) != nil || len(marker) != 4 || marker[i] != physical {
 			t.Fatalf("invalid completion marker: %q %v", data, err)
 		}
 	}
