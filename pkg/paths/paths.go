@@ -102,12 +102,21 @@ func InteractiveHistoryPath() string {
 }
 
 func WorkspaceStateDir(workspacePath string) string {
-	return filepath.Join(WorkspacesStateDir(), WorkspaceID(workspacePath))
+	return WorkspaceStateDirForRoots(workspacePath, UserHome(), StateHome())
+}
+
+// WorkspaceStateDirForRoots maps a workspace using explicitly supplied roots.
+func WorkspaceStateDirForRoots(workspacePath, userRoot, stateRoot string) string {
+	return filepath.Join(stateRoot, "workspaces", workspaceID(workspacePath, filepath.Join(userRoot, "workspaces", "default")))
 }
 
 func WorkspaceID(workspacePath string) string {
+	return workspaceID(workspacePath, DefaultWorkspace())
+}
+
+func workspaceID(workspacePath, defaultWorkspace string) string {
 	canonical := canonicalWorkspacePath(workspacePath)
-	if canonical == canonicalWorkspacePath(DefaultWorkspace()) {
+	if canonical == canonicalWorkspacePath(defaultWorkspace) {
 		return "default"
 	}
 	sum := sha256.Sum256([]byte(canonical))

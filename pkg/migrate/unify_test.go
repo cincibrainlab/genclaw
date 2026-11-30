@@ -14,7 +14,121 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/paths"
 )
+
+func TestUnifyNamedWorkspaceUsesCanonicalStateHelper(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "custom-user"), filepath.Join(base, "custom-state")
+	t.Setenv("SCICLAW_HOME", user)
+	t.Setenv("SCICLAW_STATE_HOME", state)
+	if err := os.MkdirAll(filepath.Join(legacy, "workspaces", "named ", "sessions"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "workspaces", "named ", "sessions", "chat.json"), []byte("session"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unify(legacy, user, state, false); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(paths.WorkspaceStateDir(filepath.Join(user, "workspaces", "named ")), "sessions", "chat.json")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("canonical destination: %v", err)
+	}
+}
+
+func TestUnifyRejectsUnusableConfig(t *testing.T) {
+	for _, destination := range []bool{false, true} {
+		t.Run(fmt.Sprint("destination=", destination), func(t *testing.T) {
+			base := t.TempDir()
+			legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+			if err := os.MkdirAll(legacy, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte(`{}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			dir := legacy
+			if destination {
+				dir = state
+				if err := os.MkdirAll(state, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"agents":"invalid"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Unify(legacy, user, state, false); err == nil {
+				t.Fatal("accepted unusable config")
+			}
+			if _, err := os.Stat(filepath.Join(state, ".unify-complete")); !os.IsNotExist(err) {
+				t.Fatal("completion marker exists")
+			}
+		})
+	}
+}
+
+func TestUnifyFailedSourceRetryInvalidatesCompletion(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(legacy, "config.json")
+	if err := os.WriteFile(config, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unify(legacy, user, state, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(`{"agents":"invalid"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unify(legacy, user, state, false); err == nil {
+		t.Fatal("invalid retry succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(state, ".unify-complete")); !os.IsNotExist(err) {
+		t.Fatalf("stale marker: %v", err)
+	}
+}
+
+func TestUnifyMissingDestinationWithBackupBlocksRetry(t *testing.T) {
+	for _, name := range []string{"config.json", "auth.json"} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+			for _, dir := range []string{legacy, state} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte(`{}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(legacy, "auth.json"), []byte("legacy"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if name == "auth.json" {
+				if err := os.WriteFile(filepath.Join(state, "config.json"), []byte(`{}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(state, name+".1.bak"), []byte("destination"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Unify(legacy, user, state, false); err == nil || !strings.Contains(err.Error(), "restore") {
+				t.Fatalf("expected actionable recovery error, got %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(state, name)); !os.IsNotExist(err) {
+				t.Fatalf("destination activated: %v", err)
+			}
+		})
+	}
+}
 
 func TestUnifyCopiesConfigWithoutChangingSource(t *testing.T) {
 	base := t.TempDir()
@@ -554,9 +668,17 @@ func TestUnifyRewritesOnlyRecognizedWorkspaceFields(t *testing.T) {
 	}
 	old := filepath.Join(legacy, "workspace")
 	external := filepath.Join(base, "custom")
+	for _, dir := range []string{old, external} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(old, "note"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	config, err := json.Marshal(map[string]any{
 		"agents":    map[string]any{"defaults": map[string]any{"workspace": old, "shared_workspace": old}},
-		"routing":   map[string]any{"mappings": []any{map[string]any{"workspace": old}, map[string]any{"workspace": external}}},
+		"routing":   map[string]any{"mappings": []any{map[string]any{"workspace": old, "channel": "telegram", "chat_id": "1", "allowed_senders": []string{"1"}}, map[string]any{"workspace": external, "channel": "telegram", "chat_id": "2", "allowed_senders": []string{"1"}}}},
 		"unrelated": old,
 	})
 	if err != nil {
@@ -780,8 +902,15 @@ func TestUnifyDoesNotImportLegacyCompletionMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(state, ".unify-complete"))
-	if err != nil || string(data) != "1\n" {
-		t.Fatalf("invalid completion marker: %q %v", data, err)
+	var marker []string
+	for i, root := range []string{legacy, user, state} {
+		physical, e := unifyPhysicalPath(root)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if err != nil || json.Unmarshal(data, &marker) != nil || len(marker) != 3 || marker[i] != physical {
+			t.Fatalf("invalid completion marker: %q %v", data, err)
+		}
 	}
 }
 
@@ -792,7 +921,13 @@ func TestUnifyRewritesNamedLegacyWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := filepath.Join(legacy, "workspaces", "research")
-	config := `{"routing":{"mappings":[{"workspace":` + strconv.Quote(old) + `}]}}`
+	if err := os.MkdirAll(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "note"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := `{"routing":{"mappings":[{"channel":"telegram","chat_id":"1","allowed_senders":["1"],"workspace":` + strconv.Quote(old) + `}]}}`
 	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}

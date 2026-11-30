@@ -3,7 +3,6 @@ package migrate
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,10 +13,13 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	appconfig "github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/paths"
 )
 
 // Unify requires a trusted local filesystem and stopped legacy writers.
-func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (*Result, error) {
+func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retErr error) {
 	result := &Result{}
 	roots := []string{legacyRoot, userRoot, stateRoot}
 	var physicalRoots []string
@@ -42,6 +44,12 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (*Result, error)
 		physicalRoots = append(physicalRoots, physical)
 	}
 	legacyRoot, userRoot, stateRoot = roots[0], roots[1], roots[2]
+	preflight := true
+	defer func() {
+		if !dryRun && preflight && retErr != nil {
+			retErr = errors.Join(retErr, unifyInvalidateExistingMarker(stateRoot))
+		}
+	}()
 	source, err := unifyOpenRoot(legacyRoot, false)
 	if err != nil {
 		return result, err
@@ -111,6 +119,26 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (*Result, error)
 	if err := state.SyncDir("."); err != nil {
 		return result, err
 	}
+	preflight = false
+	entries, err := os.ReadDir(stateRoot)
+	if err != nil {
+		return result, err
+	}
+	for _, name := range []string{"config.json", "auth.json"} {
+		f, err := state.OpenFile(name, os.O_RDONLY, 0)
+		if err == nil {
+			f.Close()
+			continue
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return result, err
+		}
+		for _, entry := range entries {
+			if entry.Name() == name+".bak" || (strings.HasPrefix(entry.Name(), name+".") && strings.HasSuffix(entry.Name(), ".bak")) {
+				return result, fmt.Errorf("missing destination %s with backup %s; inspect and restore the destination before retrying", name, entry.Name())
+			}
+		}
+	}
 	existingConfig := false
 	configChanged := false
 	configDest, err := state.OpenFile("config.json", os.O_RDONLY, 0)
@@ -168,12 +196,12 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (*Result, error)
 			part, _, _ := strings.Cut(relative, "/")
 			switch part {
 			case "sessions", "state", "inbound", "hooks", ".venv", "heartbeat.log":
-				id := workspaceName
-				if workspaceName != "default" {
-					hash := sha256.Sum256([]byte(filepath.Join(userRoot, "workspaces", workspaceName)))
-					id = hex.EncodeToString(hash[:])
+				stateDir := paths.WorkspaceStateDirForRoots(filepath.Join(userRoot, "workspaces", workspaceName), userRoot, stateRoot)
+				name, err = filepath.Rel(stateRoot, filepath.Join(stateDir, relative))
+				if err != nil {
+					file.Close()
+					return err
 				}
-				name = filepath.Join("workspaces", id, relative)
 			default:
 				target = user
 				name = filepath.Join("workspaces", workspaceName, relative)
@@ -216,6 +244,9 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (*Result, error)
 	if err != nil {
 		return result, err
 	}
+	if _, err := appconfig.ParseConfig(data); err != nil {
+		return result, errors.New("migrated config is not usable")
+	}
 	if !existingConfig {
 		err = unifyCopy(state, "config.json", data, result)
 		result.ConfigMigrated = err == nil
@@ -228,8 +259,38 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (*Result, error)
 	if err != nil {
 		return result, err
 	}
-	err = unifyCopy(state, ".unify-complete", []byte("1\n"), &Result{})
+	marker, err := json.Marshal(physicalRoots)
+	if err != nil {
+		return result, err
+	}
+	err = unifyCopy(state, ".unify-complete", marker, &Result{})
 	return result, err
+}
+
+// The marker describes the latest attempt for a state root, not a reusable
+// completion claim for other roots. Serialize invalidation with migrations.
+func unifyInvalidateExistingMarker(stateRoot string) error {
+	root, err := unifyOpenRoot(stateRoot, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	lock, err := unifyOpenLock(root)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := unifyLock(lock); err != nil {
+		return err
+	}
+	defer unifyUnlock(lock)
+	if err := root.Remove(".unify-complete"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return root.SyncDir(".")
 }
 
 func unifyOpenLock(root *unifyRoot) (*os.File, error) {
@@ -241,6 +302,9 @@ func unifyRewriteConfig(data []byte, legacyRoot, userRoot string) ([]byte, bool,
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	if !json.Valid(data) || decoder.Decode(&config) != nil || config == nil {
+		return nil, false, errors.New("invalid migration config")
+	}
+	if _, err := appconfig.ParseConfig(data); err != nil {
 		return nil, false, errors.New("invalid migration config")
 	}
 	agents, _ := config["agents"].(map[string]any)

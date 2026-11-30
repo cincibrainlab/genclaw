@@ -466,6 +466,12 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 
+	return ParseConfig(data)
+}
+
+// ParseConfig applies the same defaults and validation as LoadConfig to JSON.
+func ParseConfig(data []byte) (*Config, error) {
+	cfg := DefaultConfig()
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
