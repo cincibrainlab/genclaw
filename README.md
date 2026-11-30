@@ -164,11 +164,11 @@ See [Authentication docs](https://sciclaw.dev/docs.html#authentication) for all 
 sciClaw's default posture is **local, private, and locked down**. Here's what that means in practice:
 
 - **Runs on your machine.** sciClaw is a program on your computer, not a cloud service. There's no account to create with us, no server to connect to, nothing hosted anywhere.
-- **Your work stays visible.** Profile files, skills, templates, backups, and workspace content live under `~/sciclaw`. Configuration, credentials, logs, sessions, caches, and runtime coordination live separately under `~/.sciclaw`.
+- **Your work stays visible.** Profile files, skills, templates, backups, and workspace content live under `~/genclaw`. Configuration, credentials, logs, sessions, caches, and runtime coordination live separately under `~/.genclaw`.
 - **Nothing is exposed to the internet.** sciClaw doesn't open any ports or listen for incoming connections. It reaches out only when you send a message, and only to the AI provider you chose (OpenAI, Anthropic, etc.) and any tools you explicitly enable (like PubMed).
 - **Messages go through your private bot.** When you chat via Telegram or Discord, messages travel through a bot that only you control. Nobody else can talk to it unless you explicitly allow them.
 - **No telemetry, no analytics, no tracking.** sciClaw sends nothing back to us. No usage data, no error reports, no phone-home behavior. We don't know you're running it.
-- **Credentials stay local.** Provider settings remain in `~/.sciclaw/config.json`; OAuth tokens remain in the machine-managed `~/.sciclaw/auth.json`. They're never transmitted to anyone except the selected provider.
+- **Credentials stay local.** Provider settings remain in `~/.genclaw/config.json`; OAuth tokens remain in the machine-managed `~/.genclaw/auth.json`. They're never transmitted to anyone except the selected provider.
 - **Skills are validated before install.** Every skill goes through size limits, binary rejection, frontmatter validation, and SHA-256 provenance logging. Catalog fetches use pinned commit refs for supply-chain hardening.
 
 For the full security model, see [Security](https://sciclaw.dev/security.html).
@@ -244,7 +244,7 @@ Discord-specific features on current `main`/dev builds:
 2. Run `sciclaw channels setup telegram` (pairs your account and writes config)
 3. Start the gateway: `sciclaw service install && sciclaw service start`
 
-Manual config (advanced) in `~/.sciclaw/config.json`:
+Manual config (advanced) in `~/.genclaw/config.json`:
 
 ```json
 {
@@ -291,7 +291,7 @@ Platform notes:
 
 ## Collaborative Routing (Channel -> Workspace)
 
-Give each project its own chat room. Routing maps a Discord or Telegram channel to a specific visible workspace while retaining the shared profile from `~/sciclaw/profile`, global skills from `~/sciclaw/skills`, and shared memory from `~/sciclaw/workspaces/default`.
+Give each project its own chat room. Routing maps a Discord or Telegram channel to a specific visible workspace while retaining the shared profile from `~/genclaw/profile`, global skills from `~/genclaw/skills`, and shared memory from `~/genclaw/workspaces/default`.
 
 **Mention to activate.** In routed channels the bot stays quiet unless someone `@mention`s it, so collaborators can talk freely without triggering responses. DMs always work without a mention.
 
@@ -329,7 +329,7 @@ Useful operations:
 - `sciclaw routing remove --channel <channel> --chat-id <id>`
 - `sciclaw routing export --out routing.json` / `sciclaw routing import --in routing.json [--replace]`
 
-Session isolation is namespaced as `<channel>:<chat_id>@<workspace_hash>` to prevent cross-workspace context bleed. Each routed workspace keeps user files at its configured path, while sessions, state, inbound staging, hook events, managed Python environments, and heartbeat logs live under a stable per-workspace directory in `~/.sciclaw/workspaces/`.
+Session isolation is namespaced as `<channel>:<chat_id>@<workspace_hash>` to prevent cross-workspace context bleed. Each routed workspace keeps user files at its configured path, while sessions, state, inbound staging, hook events, managed Python environments, and heartbeat logs live under a stable per-workspace directory in `~/.genclaw/workspaces/`.
 
 ## IRL Integration
 

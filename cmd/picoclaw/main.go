@@ -18,7 +18,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -172,7 +171,7 @@ func main() {
 
 	command := os.Args[1]
 	if command != "migrate" && command != "doctor" && command != "help" && command != "--help" && command != "-h" &&
-		!slices.Contains(os.Args[2:], "--help") && !slices.Contains(os.Args[2:], "-h") {
+		!isCommandHelp(command, os.Args[2:]) {
 		legacy, err := legacyUnifyRoot()
 		if err == nil {
 			_, err = os.Lstat(legacy)
@@ -190,10 +189,13 @@ func main() {
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Migration failed: %v. Fix the legacy or destination files, then retry; use %s migrate --unify for recovery.\n", err, invokedCLIName())
+			if command == "agent" && agentJSONRequested(os.Args[2:]) {
+				printAgentDirectJSON("", err)
+			}
 			os.Exit(1)
 		}
 	}
-	if shouldOfferConfigHealthRepair(command) && !(command == "agent" && slices.Contains(os.Args[2:], "--json")) {
+	if shouldOfferConfigHealthRepair(command) && !(command == "agent" && agentJSONRequested(os.Args[2:])) {
 		if err := maybeOfferConfigHealthRepair(); err != nil {
 			fmt.Printf("Warning: config health check failed: %v\n", err)
 		}
@@ -296,6 +298,31 @@ func main() {
 		printHelp()
 		os.Exit(1)
 	}
+}
+
+func isCommandHelp(command string, args []string) bool {
+	if len(args) != 1 || (args[0] != "--help" && args[0] != "-h" && args[0] != "help") {
+		return false
+	}
+	switch command {
+	case "web":
+		return args[0] != "help"
+	case "service", "routing", "addon", "addons", "backup", "archive", "prompt":
+		return true
+	}
+	return false
+}
+
+func agentJSONRequested(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-m", "--message", "-s", "--session", "--model", "--effort":
+			i++
+		case "--json":
+			return true
+		}
+	}
+	return false
 }
 
 func shouldOfferConfigHealthRepair(command string) bool {

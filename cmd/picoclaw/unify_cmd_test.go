@@ -102,6 +102,62 @@ func TestUnifyKeepsAgentJSONStdoutClean(t *testing.T) {
 	}
 }
 
+func TestAgentHelpLikeMessageStillRequiresMigration(t *testing.T) {
+	for _, message := range []string{"--help", "-h"} {
+		t.Run(message, func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(home, ".picoclaw"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, ".picoclaw", "config.json"), []byte("invalid"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runUnifyCommand(t, home, "agent", "-m", message)
+			if err == nil || !strings.Contains(out, "Migration failed:") {
+				t.Fatalf("message bypassed migration: %v %s", err, out)
+			}
+		})
+	}
+}
+
+func TestAgentJSONMigrationFailure(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".picoclaw"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".picoclaw", "config.json"), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestUnifyCommandHelper$")
+	cmd.Env = append(os.Environ(), "TEST_UNIFY_COMMAND=1", "HOME="+home, "SCICLAW_HOME="+filepath.Join(home, "visible"), "TEST_UNIFY_STATE="+filepath.Join(home, "state"), `TEST_UNIFY_ARGS=["agent","--json","-m","hello"]`)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err == nil {
+		t.Fatal("migration failure exited successfully")
+	}
+	var result agentDirectResult
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Response == "" {
+		t.Fatalf("missing structured failure: %q (%v)", stdout.String(), err)
+	}
+	if !strings.Contains(stderr.String(), "Migration failed:") {
+		t.Fatalf("missing diagnostic: %s", stderr.String())
+	}
+}
+
+func TestActualHelpRemainsAvailableDuringMigrationFailure(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".picoclaw"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".picoclaw", "config.json"), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runUnifyCommand(t, home, "web", "--help")
+	if err != nil || !strings.Contains(out, "Usage:") {
+		t.Fatalf("help unavailable: %v %s", err, out)
+	}
+}
+
 func runUnifyCommand(t *testing.T, home string, args ...string) (string, error) {
 	t.Helper()
 	encoded, err := json.Marshal(args)

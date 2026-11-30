@@ -710,7 +710,7 @@
           <li>Search PubMed using the built-in <code>pubmed-cli</code> tool</li>
           <li>Retrieve and analyze relevant papers</li>
           <li>Draft a structured abstract with citations</li>
-          <li>Save it as a Word document at <code>~/sciclaw/workspaces/default/abstract.docx</code></li>
+          <li>Save it as a Word document at <code>~/genclaw/workspaces/default/abstract.docx</code></li>
         </ol>
         <p>Open the <code>.docx</code> file in Word or Google Docs to review. That's it &mdash; you have a working paired-scientist assistant.</p>
 
@@ -749,7 +749,7 @@
 
 <span class="hl-comment"># CLI alternative</span>
 <span class="hl-cmd">sciclaw</span> onboard</code></pre>
-        <p>Both commands create <code>~/.sciclaw/config.json</code>, profile files under <code>~/sciclaw/profile/</code>, and the visible default workspace at <code>~/sciclaw/workspaces/default/</code>. On Linux, the managed workspace Python venv lives in per-workspace runtime state under <code>~/.sciclaw/workspaces/</code>.</p>
+        <p>Both commands create <code>~/.genclaw/config.json</code>, profile files under <code>~/genclaw/profile/</code>, and the visible default workspace at <code>~/genclaw/workspaces/default/</code>. On Linux, the managed workspace Python venv lives in per-workspace runtime state under <code>~/.genclaw/workspaces/</code>.</p>
         <ol>
           <li><strong>OpenAI login</strong> &mdash; Uses device-code login for ChatGPT Plus, Team, or Enterprise (a link opens in your browser). Skip this if you plan to use a different provider.</li>
           <li><strong>Chat smoke test</strong> &mdash; If authentication succeeds, a single test message is sent automatically to confirm your AI provider is connected and responding.</li>
@@ -829,7 +829,7 @@
         <p>This rebuilds and reinstalls to <code>~/.local/bin</code>. For IRL, pull and rebuild its repo separately.</p>
 
         <h3>Updating skills</h3>
-        <p>Baseline scientific skills are installed during <code>sciclaw onboard</code> and live in <code>~/sciclaw/workspaces/default/skills/</code> by default. User-global skills live separately in <code>~/sciclaw/skills/</code>.</p>
+        <p>Baseline scientific skills are installed during <code>sciclaw onboard</code> and live in <code>~/genclaw/workspaces/default/skills/</code> by default. User-global skills live separately in <code>~/genclaw/skills/</code>.</p>
         <pre><code><span class="hl-comment"># Re-install all built-in skills (overwrites existing)</span>
 <span class="hl-cmd">sciclaw</span> skills install-builtin
 
@@ -872,9 +872,9 @@
               <tr><td><code>sciclaw</code> binary</td><td><code>brew upgrade sciclaw</code></td><td><code>$(brew --prefix)/bin/sciclaw</code></td></tr>
               <tr><td><code>irl</code> runtime</td><td><code>brew upgrade sciclaw</code> (dependency)</td><td><code>$(brew --prefix)/bin/irl</code></td></tr>
               <tr><td><code>quarto</code> (optional)</td><td>macOS: <code>brew upgrade --cask quarto</code> / Linux: <code>brew upgrade sciclaw</code> (dependency)</td><td><code>$(brew --prefix)/bin/quarto</code></td></tr>
-              <tr><td>Baseline skills</td><td><code>sciclaw skills install-builtin</code></td><td><code>~/sciclaw/workspaces/default/skills/</code></td></tr>
-              <tr><td>Config file</td><td>Manual or <code>sciclaw models set</code></td><td><code>~/.sciclaw/config.json</code></td></tr>
-              <tr><td>Profile templates</td><td><code>sciclaw onboard</code></td><td><code>~/sciclaw/profile/</code></td></tr>
+              <tr><td>Baseline skills</td><td><code>sciclaw skills install-builtin</code></td><td><code>~/genclaw/workspaces/default/skills/</code></td></tr>
+              <tr><td>Config file</td><td>Manual or <code>sciclaw models set</code></td><td><code>~/.genclaw/config.json</code></td></tr>
+              <tr><td>Profile templates</td><td><code>sciclaw onboard</code></td><td><code>~/genclaw/profile/</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -1129,7 +1129,7 @@ http://localhost:4142</code></pre>
 
       <div class="section" id="web-system-tab">
         <h3>System Tab</h3>
-        <p>The System tab provides a transparent view of the profile files under <code>~/sciclaw/profile/</code> that shape agent behavior: <code>AGENTS.md</code>, <code>SOUL.md</code>, <code>USER.md</code>, <code>IDENTITY.md</code>, <code>TOOLS.md</code>, and <code>HOOKS.md</code>. Workspace memory remains visible at <code>memory/MEMORY.md</code> in the selected workspace.</p>
+        <p>The System tab provides a transparent view of the profile files under <code>~/genclaw/profile/</code> that shape agent behavior: <code>AGENTS.md</code>, <code>SOUL.md</code>, <code>USER.md</code>, <code>IDENTITY.md</code>, <code>TOOLS.md</code>, and <code>HOOKS.md</code>. Workspace memory remains visible at <code>memory/MEMORY.md</code> in the selected workspace.</p>
 
         <h4>What you can do</h4>
         <ul>
@@ -1222,14 +1222,14 @@ http://localhost:4142</code></pre>
       <!-- ━━━━━ CONFIGURATION ━━━━━ -->
       <div class="section" id="configuration">
         <h2>Configuration</h2>
-        <p class="page-subtitle">All settings live in <code>~/.sciclaw/config.json</code>.</p>
+        <p class="page-subtitle">All settings live in <code>~/.genclaw/config.json</code>.</p>
 
         <p>The config file controls agent defaults, provider credentials, channel integrations, tool settings, and heartbeat behavior. A complete example is shipped at <code>config/config.example.json</code> in the repository.</p>
 
         <pre><code>{
   <span class="hl-key">"agents"</span>: {
     <span class="hl-key">"defaults"</span>: {
-      <span class="hl-key">"workspace"</span>: <span class="hl-string">"~/sciclaw/workspaces/default"</span>,
+      <span class="hl-key">"workspace"</span>: <span class="hl-string">"~/genclaw/workspaces/default"</span>,
       <span class="hl-key">"model"</span>: <span class="hl-string">"gpt-5.6-sol"</span>,
       <span class="hl-key">"reasoning_effort"</span>: <span class="hl-string">"low"</span>,
       <span class="hl-key">"max_tokens"</span>: 8192,
@@ -1350,7 +1350,7 @@ http://localhost:4142</code></pre>
 <span class="hl-comment"># Remove stored credential</span>
 <span class="hl-cmd">sciclaw</span> auth logout <span class="hl-flag">--provider</span> openai</code></pre>
 
-        <p>OAuth and token credentials are stored in <code>~/.sciclaw/auth.json</code> with user-only file permissions. Provider settings are stored in <code>~/.sciclaw/config.json</code>.</p>
+        <p>OAuth and token credentials are stored in <code>~/.genclaw/auth.json</code> with user-only file permissions. Provider settings are stored in <code>~/.genclaw/config.json</code>.</p>
       </div>
 
       <!-- ─── Workspace ─── -->
@@ -1451,7 +1451,7 @@ http://localhost:4142</code></pre>
       <!-- ─── Model Switching ─── -->
       <div class="section" id="model-switching">
         <h3>Model Switching</h3>
-        <p>Previously, switching models required editing <code>~/.sciclaw/config.json</code> by hand and restarting. sciClaw now supports three ways to change models &mdash; a one-shot CLI flag, a persistent subcommand, and the config file. In practice, use <code>gpt-5.6-sol</code> at <code>low</code> reasoning effort as the primary path; <code>gpt-5.6-terra</code> is a cheaper peer, and <code>gpt-5.5</code>/<code>gpt-5.4</code> remain supported.</p>
+        <p>Previously, switching models required editing the config file by hand and restarting. sciClaw now supports three ways to change models &mdash; a one-shot CLI flag, a persistent subcommand, and the config file. In practice, use <code>gpt-5.6-sol</code> at <code>low</code> reasoning effort as the primary path; <code>gpt-5.6-terra</code> is a cheaper peer, and <code>gpt-5.5</code>/<code>gpt-5.4</code> remain supported.</p>
 
         <h4>1. Per-invocation override (<code>--model</code>)</h4>
         <p>The <code>--model</code> flag overrides the model for a single command. Your config file is <strong>not changed</strong>, so the next invocation returns to your default. Use this when testing a model, when your primary provider is down, or when a specific task needs a different model.</p>
@@ -1479,7 +1479,7 @@ http://localhost:4142</code></pre>
 <span class="hl-comment">#         Provider: openai</span></code></pre>
 
         <h4>3. Config file</h4>
-        <p>You can also set the model directly in <code>~/.sciclaw/config.json</code>. This is the same file that <code>sciclaw models set</code> writes to.</p>
+        <p>You can also set the model directly in <code>~/.genclaw/config.json</code>. This is the same file that <code>sciclaw models set</code> writes to.</p>
         <pre><code>{
   <span class="hl-key">"agents"</span>: {
     <span class="hl-key">"defaults"</span>: {
@@ -1574,7 +1574,7 @@ http://localhost:4142</code></pre>
       <div class="section" id="service">
         <h3>Service</h3>
         <p>Use <code>service</code> to run the gateway in the background and control lifecycle from one command.</p>
-        <p>On Linux, <code>service install</code> writes an explicit <code>PATH</code> into the systemd user unit so Homebrew tools and the managed venv under <code>~/.sciclaw</code> are available when the gateway runs in the background.</p>
+        <p>On Linux, <code>service install</code> writes an explicit <code>PATH</code> into the systemd user unit so Homebrew tools and the managed venv under <code>~/.genclaw</code> are available when the gateway runs in the background.</p>
 
         <pre><code><span class="hl-comment"># Install + start background gateway</span>
 <span class="hl-cmd">sciclaw</span> service install
@@ -1628,7 +1628,7 @@ http://localhost:4142</code></pre>
             <tr><th>Check</th><th>What it verifies</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>config</code></td><td><code>~/.sciclaw/config.json</code> exists and loads</td></tr>
+            <tr><td><code>config</code></td><td><code>~/.genclaw/config.json</code> exists and loads</td></tr>
             <tr><td><code>workspace</code></td><td>Workspace directory exists</td></tr>
             <tr><td><code>auth.openai</code></td><td>OAuth status: authenticated, expired, or needs refresh</td></tr>
             <tr><td><code>auth.anthropic</code></td><td>Anthropic auth status, including Claude OAuth/oat-token bridge state when configured</td></tr>
@@ -1656,7 +1656,7 @@ http://localhost:4142</code></pre>
           <li>Syncs baseline skills from the bundled Homebrew share directory to your workspace</li>
           <li>Removes legacy skill directories (<code>docx</code>, <code>pubmed-database</code>) that were replaced by <code>docx-review</code> and <code>pubmed-cli</code></li>
           <li>Creates a <code>pubmed-cli</code> symlink if only <code>pubmed</code> is found on PATH</li>
-          <li>Bootstraps or repairs the managed workspace Python venv under <code>~/.sciclaw/workspaces/</code> on Linux</li>
+          <li>Bootstraps or repairs the managed workspace Python venv under <code>~/.genclaw/workspaces/</code> on Linux</li>
         </ul>
 
         <p>Exit code 0 = all checks pass. Exit code 1 = at least one error.</p>
@@ -1712,7 +1712,7 @@ http://localhost:4142</code></pre>
       <!-- ─── Skills ─── -->
       <div class="section" id="skills">
         <h3>Baseline Scientific Skills</h3>
-        <p>During <code>sciclaw onboard</code>, bundled skills are installed into <code>~/sciclaw/workspaces/default/skills/</code> by default:</p>
+        <p>During <code>sciclaw onboard</code>, bundled skills are installed into <code>~/genclaw/workspaces/default/skills/</code> by default:</p>
 
         <h4>Research &amp; Literature</h4>
         <ul>
@@ -1864,7 +1864,7 @@ http://localhost:4142</code></pre>
         </ul>
 
         <pre><code><span class="hl-comment"># View recent IRL command records</span>
-<span class="hl-cmd">ls</span> ~/sciclaw/workspaces/default/irl/commands/</code></pre>
+<span class="hl-cmd">ls</span> ~/genclaw/workspaces/default/irl/commands/</code></pre>
 
         <p>The command store is append-only audit material &mdash; no in-place mutation. This gives you a complete trail of every project created, adopted, or discovered through the agent.</p>
       </div>
@@ -1981,7 +1981,7 @@ http://localhost:4142</code></pre>
       <!-- ─── Collaborative Routing ─── -->
       <div class="section" id="routing">
         <h3>Collaborative Routing</h3>
-        <p>Give each project its own chat room. Routing maps a channel to a visible workspace while retaining profile files from <code>~/sciclaw/profile</code>, global skills from <code>~/sciclaw/skills</code>, and shared memory from the default workspace.</p>
+        <p>Give each project its own chat room. Routing maps a channel to a visible workspace while retaining profile files from <code>~/genclaw/profile</code>, global skills from <code>~/genclaw/skills</code>, and shared memory from the default workspace.</p>
 
         <div class="callout" style="background:#f0f7ff;border-left:4px solid #3b82f6;padding:0.8em 1em;margin:1em 0;border-radius:4px;">
           <strong>Mention to activate.</strong> In routed channels the bot stays quiet unless someone <code>@mention</code>s it, so collaborators can discuss freely without triggering responses. DMs always work without a mention.
@@ -2018,7 +2018,7 @@ http://localhost:4142</code></pre>
         <p><strong>What the routed agent can access:</strong></p>
         <ul>
           <li><strong>Project workspace</strong> &mdash; the data folder you mapped (read/write)</li>
-          <li><strong>Shared workspace</strong> (<code>~/sciclaw/workspaces/default</code>) &mdash; visible shared memory and workspace skills; profile files remain in <code>~/sciclaw/profile</code></li>
+          <li><strong>Shared workspace</strong> (<code>~/genclaw/workspaces/default</code>) &mdash; visible shared memory and workspace skills; profile files remain in <code>~/genclaw/profile</code></li>
           <li><strong>Isolated sessions</strong> &mdash; conversation history, memory, and state are kept per-workspace so projects never cross-contaminate</li>
         </ul>
 
@@ -2315,7 +2315,7 @@ Top contributors
 
         <p>Two built-in handlers ship by default:</p>
         <ul>
-          <li><strong>policy</strong> &mdash; Loads global instructions from <code>~/sciclaw/profile/HOOKS.md</code>, then workspace <code>HOOKS.md</code>, then workspace <code>hooks.yaml</code> overrides.</li>
+          <li><strong>policy</strong> &mdash; Loads global instructions from <code>~/genclaw/profile/HOOKS.md</code>, then workspace <code>HOOKS.md</code>, then workspace <code>hooks.yaml</code> overrides.</li>
           <li><strong>provenance</strong> &mdash; Records normalized event metadata (turn ID, session, tool name) for reproducibility.</li>
         </ul>
       </div>
@@ -2348,7 +2348,7 @@ Top contributors
         <p>Hook behavior has explicit global-to-workspace precedence. The policy loader checks three sources in order:</p>
 
         <ol>
-          <li><strong><code>~/sciclaw/profile/HOOKS.md</code></strong> &mdash; Global plain-language instructions.</li>
+          <li><strong><code>~/genclaw/profile/HOOKS.md</code></strong> &mdash; Global plain-language instructions.</li>
           <li><strong><code>&lt;workspace&gt;/HOOKS.md</code></strong> &mdash; Workspace instructions that extend the global profile.</li>
           <li><strong><code>&lt;workspace&gt;/hooks.yaml</code></strong> &mdash; Structured workspace overrides for enablement, verbosity, capture fields, instructions, and redaction.</li>
         </ol>
@@ -2375,14 +2375,14 @@ Top contributors
 
         <div class="callout">
           <div class="callout-title">Tip</div>
-          <p>Edit <code>~/sciclaw/profile/HOOKS.md</code> for global behavior. Add workspace <code>HOOKS.md</code> or <code>hooks.yaml</code> for project-specific extensions or overrides.</p>
+          <p>Edit <code>~/genclaw/profile/HOOKS.md</code> for global behavior. Add workspace <code>HOOKS.md</code> or <code>hooks.yaml</code> for project-specific extensions or overrides.</p>
         </div>
       </div>
 
       <!-- ─── Hook Audit ─── -->
       <div class="section" id="hook-audit">
         <h3>Audit Log</h3>
-        <p>By default, hook events are appended to <code>hooks/hook-events.jsonl</code> inside that workspace's state directory. The configured default uses <code>~/.sciclaw/workspaces/default/</code>; routed and external workspaces use <code>~/.sciclaw/workspaces/&lt;hash&gt;/</code>. A configured audit path is honored instead.</p>
+          <p>By default, hook events are appended to <code>hooks/hook-events.jsonl</code> inside that workspace's state directory. The configured default uses <code>~/.genclaw/workspaces/default/</code>; routed and external workspaces use <code>~/.genclaw/workspaces/&lt;hash&gt;/</code>. A configured audit path is honored instead.</p>
 
         <ul>
           <li>Turn ID, event name, and handler name</li>
@@ -2392,7 +2392,7 @@ Top contributors
         </ul>
 
         <pre><code><span class="hl-comment"># View recent hook events</span>
-<span class="hl-cmd">sciclaw</span> doctor <span class="hl-comment"># reports the active hook event log under ~/.sciclaw/workspaces/</span></code></pre>
+<span class="hl-cmd">sciclaw</span> doctor <span class="hl-comment"># reports the active hook event log under ~/.genclaw/workspaces/</span></code></pre>
 
         <p>The audit log is designed for reproducibility &mdash; every claim the agent makes can be traced back to the tool calls and LLM responses that produced it.</p>
       </div>
@@ -2442,7 +2442,7 @@ Top contributors
         <pre><code><span class="hl-cmd">sciclaw</span> cron list
 <span class="hl-cmd">sciclaw</span> cron add <span class="hl-string">"Check email"</span> <span class="hl-flag">--every</span> 2h</code></pre>
 
-        <p>User cron schedules are stored in <code>~/sciclaw/workspaces/default/cron/</code> by default and processed automatically by the gateway.</p>
+        <p>User cron schedules are stored in <code>~/genclaw/workspaces/default/cron/</code> by default and processed automatically by the gateway.</p>
       </div>
 
       <!-- ─── Docker ─── -->
