@@ -1,0 +1,122 @@
+// Package workspaceaccess checks a Fluxer turn with a trusted local verifier.
+package workspaceaccess
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const socketEnv = "GENCLAW_ATOMICQMS_ACCESS_SOCKET"
+const maxResponseBytes = 4096
+
+// ErrUnavailable hides the distinction between a missing workspace, a denied
+// request, and an unreachable authority in user-facing code.
+var ErrUnavailable = errors.New("workspace access unavailable")
+
+// Identity comes from the authenticated gateway event. WorkspaceID is bound
+// by the first successful check and pinned on subsequent checks for that turn.
+type Identity struct {
+	SenderID    string `json:"sender_id"`
+	GuildID     string `json:"guild_id"`
+	ChannelID   string `json:"channel_id"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+}
+
+type Gate struct {
+	client *http.Client
+}
+
+// FromEnv enables the gate only for an explicitly configured private socket.
+func FromEnv() (*Gate, error) {
+	path, configured := os.LookupEnv(socketEnv)
+	if !configured {
+		return nil, nil
+	}
+	return New(path)
+}
+
+// New trusts an owner-only socket directory selected by the operator. It never
+// connects to a network address or follows a redirect for an access decision.
+func New(path string) (*Gate, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errors.New("AtomicQMS access socket must be an absolute path")
+	}
+	canonical, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil || !privateDirectory(canonical) {
+		return nil, errors.New("AtomicQMS access socket needs an owner-only directory")
+	}
+	path = filepath.Join(canonical, filepath.Base(path))
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			info, err := os.Lstat(path)
+			if err != nil || !privateDirectory(canonical) || info.Mode()&os.ModeSocket == 0 || info.Mode().Perm()&0077 != 0 {
+				return nil, ErrUnavailable
+			}
+			return dialer.DialContext(ctx, "unix", path)
+		},
+	}
+	return &Gate{client: &http.Client{Transport: transport, Timeout: 8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+func privateDirectory(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.IsDir() && info.Mode().Perm()&0077 == 0
+}
+
+// Authorize obtains a fresh decision. The verifier responds with HTTP 200
+// and the stable workspace ID only after confirming the sender and route.
+func (g *Gate) Authorize(ctx context.Context, identity Identity) (Identity, error) {
+	if g == nil || !snowflake(identity.SenderID) || !snowflake(identity.GuildID) || !snowflake(identity.ChannelID) ||
+		(identity.WorkspaceID != "" && !workspaceID(identity.WorkspaceID)) {
+		return Identity{}, ErrUnavailable
+	}
+	body, err := json.Marshal(identity)
+	if err != nil {
+		return Identity{}, ErrUnavailable
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://workspace-access/v1/authorize", bytes.NewReader(body))
+	if err != nil {
+		return Identity{}, ErrUnavailable
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := g.client.Do(request)
+	if err != nil {
+		return Identity{}, ErrUnavailable
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return Identity{}, ErrUnavailable
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+	var grant struct {
+		WorkspaceID string `json:"workspace_id"`
+	}
+	if err != nil || len(raw) > maxResponseBytes || json.Unmarshal(raw, &grant) != nil || !workspaceID(grant.WorkspaceID) ||
+		(identity.WorkspaceID != "" && identity.WorkspaceID != grant.WorkspaceID) {
+		return Identity{}, ErrUnavailable
+	}
+	identity.WorkspaceID = grant.WorkspaceID
+	return identity, nil
+}
+
+func snowflake(id string) bool {
+	v, err := strconv.ParseUint(id, 10, 64)
+	return err == nil && v > 0 && strconv.FormatUint(v, 10) == id
+}
+
+func workspaceID(id string) bool {
+	return id != "" && len(id) <= 128 && strings.TrimSpace(id) == id && !strings.ContainsAny(id, "\r\n\x00")
+}

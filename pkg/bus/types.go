@@ -1,13 +1,17 @@
 package bus
 
+import "github.com/sipeed/picoclaw/pkg/workspaceaccess"
+
 type InboundMessage struct {
-	Channel    string            `json:"channel"`
-	SenderID   string            `json:"sender_id"`
-	ChatID     string            `json:"chat_id"`
-	Content    string            `json:"content"`
-	Media      []string          `json:"media,omitempty"`
-	SessionKey string            `json:"session_key"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
+	// WorkspaceIdentity is set by the gateway adapter, never decoded from input.
+	WorkspaceIdentity *workspaceaccess.Identity `json:"-"`
+	Channel           string                    `json:"channel"`
+	SenderID          string                    `json:"sender_id"`
+	ChatID            string                    `json:"chat_id"`
+	Content           string                    `json:"content"`
+	Media             []string                  `json:"media,omitempty"`
+	SessionKey        string                    `json:"session_key"`
+	Metadata          map[string]string         `json:"metadata,omitempty"`
 }
 
 type OutboundAttachment struct {
@@ -31,10 +35,11 @@ type OutboundEmbed struct {
 }
 
 type OutboundMessage struct {
-	Channel     string               `json:"channel"`
-	ChatID      string               `json:"chat_id"`
-	Subject     string               `json:"subject,omitempty"`
-	Content     string               `json:"content"`
-	Embeds      []OutboundEmbed      `json:"embeds,omitempty"`
-	Attachments []OutboundAttachment `json:"attachments,omitempty"`
+	WorkspaceIdentity *workspaceaccess.Identity `json:"-"`
+	Channel           string                    `json:"channel"`
+	ChatID            string                    `json:"chat_id"`
+	Subject           string                    `json:"subject,omitempty"`
+	Content           string                    `json:"content"`
+	Embeds            []OutboundEmbed           `json:"embeds,omitempty"`
+	Attachments       []OutboundAttachment      `json:"attachments,omitempty"`
 }

@@ -1453,8 +1453,9 @@ func formatProgressMessage(record JobRecord) string {
 
 func formatProgressOutbound(record JobRecord) bus.OutboundMessage {
 	return bus.OutboundMessage{
-		Content: formatProgressMessage(record),
-		Embeds:  []bus.OutboundEmbed{formatProgressEmbed(record)},
+		WorkspaceIdentity: record.Message.WorkspaceIdentity,
+		Content:           formatProgressMessage(record),
+		Embeds:            []bus.OutboundEmbed{formatProgressEmbed(record)},
 	}
 }
 
