@@ -49,6 +49,7 @@ type loopEntry struct {
 	inbound chan bus.InboundMessage
 	cancel  context.CancelFunc
 	runMu   sync.Mutex
+	closed  bool
 }
 
 type inflightCreation struct {
@@ -160,11 +161,7 @@ func (p *AgentLoopPool) Close() {
 	}
 	p.wg.Wait()
 	for _, e := range entries {
-		e.runMu.Lock()
-		if stopper, ok := e.handler.(interface{ Stop() }); ok {
-			stopper.Stop()
-		}
-		e.runMu.Unlock()
+		e.stop()
 	}
 }
 
@@ -201,6 +198,9 @@ func (p *AgentLoopPool) ResolveExternalReadOnlyJobHandler(target LoopTarget) (Jo
 func (e *loopEntry) HandleInbound(ctx context.Context, msg bus.InboundMessage) {
 	e.runMu.Lock()
 	defer e.runMu.Unlock()
+	if e.closed {
+		return
+	}
 	e.handler.HandleInbound(ctx, msg)
 }
 
@@ -211,7 +211,22 @@ func (e *loopEntry) RunJob(ctx context.Context, msg bus.InboundMessage, onProgre
 	}
 	e.runMu.Lock()
 	defer e.runMu.Unlock()
+	if e.closed {
+		return "", fmt.Errorf("agent loop entry is closed")
+	}
 	return runner.RunJob(ctx, msg, onProgress)
+}
+
+func (e *loopEntry) stop() {
+	e.runMu.Lock()
+	defer e.runMu.Unlock()
+	if e.closed {
+		return
+	}
+	e.closed = true
+	if stopper, ok := e.handler.(interface{ Stop() }); ok {
+		stopper.Stop()
+	}
 }
 
 func (p *AgentLoopPool) getOrCreate(target LoopTarget) (*loopEntry, error) {
