@@ -44,10 +44,16 @@ does not change normal bot message delivery or verify connector credentials.
   and personal DM and bind a random capability before startup; that launcher
   and its trusted handoff do not exist. Bindings are immutable until restart.
   The connector also requires a confidential-client secret for introspection
-  and only checks exact `read:user` scope at token release, not throughout the
-  lifetime of a released token. Do not mint capabilities in the model, accept
+  and checks the exact stored scope at token release, not throughout the
+  lifetime of a released token. Its current allowlist supports `read:user`
+  and `read:user read:repository`. Do not mint capabilities in the model, accept
   raw sender IDs as proof, bypass introspection, or assume this is production
-  least privilege. The connector is not wired to this prototype.
+  least privilege. The unregistered Unix-socket client only exercises this
+  protocol; no trusted capability launcher or MCP credential handoff is wired.
+  The model-accessible shell and connector must not share a UID: a process with
+  the socket owner's privileges can potentially use or inspect capabilities.
+  The connector's startup-only bindings cannot admit independently arriving
+  concurrent jobs without a trusted dynamic provisioning mechanism.
 - Integrate discovery and enforce that calls match discovered operations.
   Every advertised operation, including writes, becomes available; server
   operators control the advertised inventory and must understand this risk.

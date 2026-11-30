@@ -50,24 +50,31 @@ func newNativeMCPPrototype(endpoint string, client *http.Client) *nativeMCPProto
 	return &nativeMCPPrototype{endpoint: endpoint, http: client}
 }
 
-func (c *nativeMCPPrototype) request(ctx context.Context, method string, params interface{}, notification bool) (json.RawMessage, error) {
-	if c.http == nil || c.endpoint == "" {
-		return nil, errors.New("MCP endpoint or authenticated transport unavailable")
-	}
+func requireNativePersonalDM(ctx context.Context) error {
 	id, ok := SenderIdentityFromContext(ctx)
 	p, hasProvenance := NativeMCPProvenanceFromContext(ctx)
 	if !ok || id.Channel != "discord" || !hasProvenance || p.SenderID != id.RawID ||
 		p.Bot || p.WebhookID != "" || p.GuildID != "" || p.ChannelID == "" || p.Session == nil || ctx.Err() != nil {
-		return nil, errors.New("MCP requires a verified personal bot DM")
+		return errors.New("MCP requires a verified personal bot DM")
 	}
 	if !strings.HasPrefix(p.Session.Token, "Bot ") || strings.TrimSpace(strings.TrimPrefix(p.Session.Token, "Bot ")) == "" {
-		return nil, errors.New("MCP requires a verified personal bot DM")
+		return errors.New("MCP requires a verified personal bot DM")
 	}
 	channel, err := p.Session.Channel(p.ChannelID, discordgo.WithContext(ctx))
 	if err != nil || ctx.Err() != nil || channel == nil || channel.ID != p.ChannelID || channel.GuildID != "" ||
 		channel.Type != discordgo.ChannelTypeDM || len(channel.Recipients) != 1 ||
 		channel.Recipients[0] == nil || channel.Recipients[0].ID != id.RawID {
-		return nil, errors.New("MCP requires a verified personal bot DM")
+		return errors.New("MCP requires a verified personal bot DM")
+	}
+	return nil
+}
+
+func (c *nativeMCPPrototype) request(ctx context.Context, method string, params interface{}, notification bool) (json.RawMessage, error) {
+	if c.http == nil || c.endpoint == "" {
+		return nil, errors.New("MCP endpoint or authenticated transport unavailable")
+	}
+	if err := requireNativePersonalDM(ctx); err != nil {
+		return nil, err
 	}
 	c.nextID++
 	body := map[string]interface{}{"jsonrpc": "2.0", "method": method, "params": params}
