@@ -301,7 +301,7 @@ type ToolsConfig struct {
 func DefaultConfig() *Config {
 	workspace := paths.DefaultWorkspace()
 	if os.Getenv("SCICLAW_HOME") == "" {
-		workspace = "~/sciclaw/workspaces/default"
+		workspace = "~/genclaw/workspaces/default"
 	}
 	return &Config{
 		Agents: AgentsConfig{

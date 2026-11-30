@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestRootDefaultsIgnorePicoClaw(t *testing.T) {
+func TestGenClawRootDefaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("SCICLAW_HOME", "")
@@ -20,28 +20,41 @@ func TestRootDefaultsIgnorePicoClaw(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, want := UserHome(), filepath.Join(home, "sciclaw"); got != want {
+	if got, want := UserHome(), filepath.Join(home, "genclaw"); got != want {
 		t.Fatalf("UserHome()=%q want %q", got, want)
 	}
-	if got, want := StateHome(), filepath.Join(home, ".sciclaw"); got != want {
+	if got, want := StateHome(), filepath.Join(home, ".genclaw"); got != want {
 		t.Fatalf("StateHome()=%q want %q", got, want)
 	}
-	if got, want := ConfigPath(), filepath.Join(home, ".sciclaw", "config.json"); got != want {
+	if got, want := ConfigPath(), filepath.Join(home, ".genclaw", "config.json"); got != want {
 		t.Fatalf("ConfigPath()=%q want %q", got, want)
+	}
+	if got, want := DefaultWorkspace(), filepath.Join(home, "genclaw", "workspaces", "default"); got != want {
+		t.Fatalf("DefaultWorkspace()=%q want %q", got, want)
 	}
 }
 
-func TestIndependentRootOverrides(t *testing.T) {
+func TestGenClawRootOverrides(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("SCICLAW_HOME", "~/visible")
-	t.Setenv("SCICLAW_STATE_HOME", "~/managed")
-
-	if got, want := UserHome(), filepath.Join(home, "visible"); got != want {
-		t.Fatalf("UserHome()=%q want %q", got, want)
-	}
-	if got, want := StateHome(), filepath.Join(home, "managed"); got != want {
-		t.Fatalf("StateHome()=%q want %q", got, want)
+	for _, tt := range []struct{ name, visible, state, wantVisible, wantState string }{
+		{"visible only", "~/visible", "", "visible", ".genclaw"},
+		{"state only", "", "~/managed", "genclaw", "managed"},
+		{"both", "~/visible", "~/managed", "visible", "managed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SCICLAW_HOME", tt.visible)
+			t.Setenv("SCICLAW_STATE_HOME", tt.state)
+			if got, want := UserHome(), filepath.Join(home, tt.wantVisible); got != want {
+				t.Errorf("UserHome()=%q want %q", got, want)
+			}
+			if got, want := StateHome(), filepath.Join(home, tt.wantState); got != want {
+				t.Errorf("StateHome()=%q want %q", got, want)
+			}
+			if got, want := DefaultWorkspace(), filepath.Join(home, tt.wantVisible, "workspaces", "default"); got != want {
+				t.Errorf("DefaultWorkspace()=%q want %q", got, want)
+			}
+		})
 	}
 }
 

@@ -10,11 +10,11 @@ import (
 )
 
 func UserHome() string {
-	return rootFromEnv("SCICLAW_HOME", "sciclaw")
+	return rootFromEnv("SCICLAW_HOME", "genclaw")
 }
 
 func StateHome() string {
-	return rootFromEnv("SCICLAW_STATE_HOME", ".sciclaw")
+	return rootFromEnv("SCICLAW_STATE_HOME", ".genclaw")
 }
 
 func ConfigPath() string {

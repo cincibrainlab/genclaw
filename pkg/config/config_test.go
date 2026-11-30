@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/paths"
 )
 
 // TestDefaultConfig_HeartbeatEnabled verifies heartbeat is disabled by default
@@ -48,8 +50,11 @@ func TestDefaultConfigUsesVisibleRootOverride(t *testing.T) {
 func TestDefaultConfigUsesPortableWorkspace(t *testing.T) {
 	t.Setenv("SCICLAW_HOME", "")
 	cfg := DefaultConfig()
-	if cfg.Agents.Defaults.Workspace != "~/sciclaw/workspaces/default" || cfg.Agents.Defaults.SharedWorkspace != "~/sciclaw/workspaces/default" {
+	if cfg.Agents.Defaults.Workspace != "~/genclaw/workspaces/default" || cfg.Agents.Defaults.SharedWorkspace != "~/genclaw/workspaces/default" {
 		t.Fatalf("default paths must be portable: %#v", cfg.Agents.Defaults)
+	}
+	if cfg.WorkspacePath() != paths.DefaultWorkspace() || cfg.SharedWorkspacePath() != paths.DefaultWorkspace() {
+		t.Fatal("config workspaces must resolve to the canonical default workspace")
 	}
 }
 
