@@ -40,22 +40,25 @@ does not change normal bot message delivery or verify connector credentials.
   exposing tokens to model context, process arguments, hooks, or logs.
 - The experimental connector provides owner-only Unix socket
   `POST /v1/access-token` with an opaque per-job bearer capability and no
-  identity field. It requires a trusted launcher to attest the Fluxer identity
-  and personal DM and bind a random capability before startup; that launcher
-  and its trusted handoff do not exist. Bindings are immutable until restart.
+  identity field. The connector's dynamic job control API in stack commit
+  `a7dd94b` issues capabilities for an attested user and personal-DM job.
   The connector also requires a confidential-client secret for introspection
   and checks the exact stored scope at token release, not throughout the
   lifetime of a released token. Its current allowlist supports `read:user`
   and `read:user read:repository`. Do not mint capabilities in the model, accept
   raw sender IDs as proof, bypass introspection, or assume this is production
   least privilege. The unregistered per-job bridge obtains a token through
-  this socket for each MCP HTTP request and supplies it as a bearer token. No
-  trusted capability launcher or registered agent tool is wired.
+  this socket for each MCP HTTP request and supplies it as a bearer token. An
+  unregistered launcher can now admit a random job ID using per-job sender/DM
+  evidence, a private control key, and a bounded expiry, then cancel it on
+  return or cancellation. No agent entry point invokes it and no control key
+  provisioning is implemented.
   The owner accepts same-UID callers as trusted **for the local prototype only**:
   a process with the socket owner's privileges can use or inspect capabilities.
-  This is not a production security guarantee. The connector's startup-only
-  bindings cannot admit independently arriving concurrent jobs without a
-  trusted dynamic provisioning mechanism.
+  This is not a production security guarantee. If admission completes after
+  an ambiguous timeout and a cancellation returned 404 first, an orphaned
+  capability may remain until expiry. Confirm cancellation-before-admission
+  semantics with the connector engineer; errors never expose credentials.
 - Local MCP server source accepts request bearer tokens and disables a static
   token in its OAuth mode, but the actual configured server and mode have not
   been verified. Never use a server that can fall back to a shared credential.

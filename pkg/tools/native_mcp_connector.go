@@ -28,27 +28,11 @@ func nativeConnectorToken(ctx context.Context, socket, capability string) (strin
 	if err := requireNativePersonalDM(ctx); err != nil {
 		return "", fail
 	}
-	for _, path := range []string{filepath.Dir(socket), socket} {
-		info, err := os.Lstat(path)
-		if err != nil || info.Mode().Perm()&0077 != 0 {
-			return "", fail
-		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || int(stat.Uid) != os.Geteuid() ||
-			(path == socket && info.Mode()&os.ModeSocket == 0) ||
-			(path != socket && !info.IsDir()) {
-			return "", fail
-		}
+	client, err := nativeConnectorClient(socket)
+	if err != nil {
+		return "", fail
 	}
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		},
-	}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
+	defer client.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/v1/access-token", nil)
 	if err != nil {
 		return "", fail
@@ -68,4 +52,32 @@ func nativeConnectorToken(ctx context.Context, socket, capability string) (strin
 		return "", fail
 	}
 	return result.AccessToken, nil
+}
+
+func nativeConnectorClient(socket string) (*http.Client, error) {
+	fail := errors.New("per-job connector unavailable")
+	if !filepath.IsAbs(socket) {
+		return nil, fail
+	}
+	for _, path := range []string{filepath.Dir(socket), socket} {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode().Perm()&0077 != 0 {
+			return nil, fail
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || int(stat.Uid) != os.Geteuid() ||
+			(path == socket && info.Mode()&os.ModeSocket == 0) ||
+			(path != socket && !info.IsDir()) {
+			return nil, fail
+		}
+	}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		},
+	}
+	client := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	return client, nil
 }
