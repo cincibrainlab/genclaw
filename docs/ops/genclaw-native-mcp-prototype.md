@@ -17,11 +17,13 @@ and destination, a non-bot/non-webhook message, and a fresh channel lookup using
 a supplied Discord bot session. The lookup must return a type-1 personal DM
 with no guild and exactly the initiating user as the other recipient. Missing,
 group, guild, mismatched, or failed evidence blocks the MCP request. The gate
-is disconnected: no production code supplies the event, session, or job
-destination. It does not establish that the configured session points to the
-intended Fluxer instance or that the event came from its authenticated gateway;
-those are integration prerequisites. The gate does not change normal bot
-message delivery and does not verify connector credentials.
+is disconnected from a registered MCP tool: the Discord adapter now supplies
+in-memory event evidence and the agent replaces it at each job boundary.
+Evidence is deliberately not serialized; resumed jobs, slash commands, edits,
+and synthetic jobs have none and fail closed. It does not establish that the
+configured session points to the intended Fluxer instance or that its gateway
+is authenticated as expected; those remain integration prerequisites. The gate
+does not change normal bot message delivery or verify connector credentials.
 
 ## Blockers before wiring to the agent
 
@@ -36,6 +38,16 @@ message delivery and does not verify connector credentials.
   missing and revoked credentials, and transport security. No shared fallback.
   Confirm how the connector provides an authenticated HTTP client without
   exposing tokens to model context, process arguments, hooks, or logs.
+- The experimental connector provides owner-only Unix socket
+  `POST /v1/access-token` with an opaque per-job bearer capability and no
+  identity field. It requires a trusted launcher to attest the Fluxer identity
+  and personal DM and bind a random capability before startup; that launcher
+  and its trusted handoff do not exist. Bindings are immutable until restart.
+  The connector also requires a confidential-client secret for introspection
+  and only checks exact `read:user` scope at token release, not throughout the
+  lifetime of a released token. Do not mint capabilities in the model, accept
+  raw sender IDs as proof, bypass introspection, or assume this is production
+  least privilege. The connector is not wired to this prototype.
 - Integrate discovery and enforce that calls match discovered operations.
   Every advertised operation, including writes, becomes available; server
   operators control the advertised inventory and must understand this risk.

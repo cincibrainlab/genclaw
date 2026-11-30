@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/sipeed/picoclaw/pkg/bus"
 )
 
 type prototypeRoundTrip func(*http.Request) (*http.Response, error)
@@ -17,14 +18,13 @@ type prototypeRoundTrip func(*http.Request) (*http.Response, error)
 func (f prototypeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func prototypeDM(client *nativeMCPPrototype, channel *discordgo.Channel) context.Context {
-	client.dmMessage = &discordgo.Message{ChannelID: "dm", Author: &discordgo.User{ID: "user"}}
 	session, _ := discordgo.New("Bot test")
 	session.Client = &http.Client{Transport: prototypeRoundTrip(func(r *http.Request) (*http.Response, error) {
 		body, _ := json.Marshal(channel)
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
 	})}
-	client.dmSession = session
-	return withNativeMCPDMChat(WithSenderIdentity(context.Background(), "discord", "user"), "dm")
+	p := &bus.NativeMCPProvenance{Session: session, ChannelID: "dm", SenderID: "user"}
+	return WithNativeMCPProvenance(WithSenderIdentity(context.Background(), "discord", "user"), p, "discord", "user", "dm")
 }
 
 func TestNativeMCPPrototypeRequiresPersonalDM(t *testing.T) {
@@ -61,12 +61,14 @@ func TestNativeMCPPrototypeRequiresPersonalDM(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			client := newNativeMCPPrototype(server.URL, server.Client())
-			prototypeDM(client, tc.channel)
+			ctx := prototypeDM(client, tc.channel)
+			p, _ := NativeMCPProvenanceFromContext(ctx)
 			if tc.message != nil {
-				client.dmMessage = tc.message
+				p.ChannelID, p.GuildID, p.WebhookID, p.Bot = tc.message.ChannelID, tc.message.GuildID, tc.message.WebhookID, tc.message.Author.Bot
 			}
+			ctx = WithNativeMCPProvenance(ctx, p, "discord", "user", "dm")
 			before := requests
-			ctx := withNativeMCPDMChat(WithSenderIdentity(context.Background(), "discord", tc.identity), "dm")
+			ctx = WithSenderIdentity(ctx, "discord", tc.identity)
 			_, err := client.request(ctx, "tools/list", nil, false)
 			if (err == nil) != tc.allow || requests-before != map[bool]int{true: 1, false: 0}[tc.allow] {
 				t.Fatalf("allowed=%v requests=%d err=%v", tc.allow, requests-before, err)
@@ -74,24 +76,25 @@ func TestNativeMCPPrototypeRequiresPersonalDM(t *testing.T) {
 		})
 	}
 	client := newNativeMCPPrototype(server.URL, server.Client())
-	prototypeDM(client, valid)
-	ctx := withNativeMCPDMChat(WithSenderIdentity(context.Background(), "discord", "user"), "other")
+	ctx := prototypeDM(client, valid)
+	p, _ := NativeMCPProvenanceFromContext(ctx)
+	ctx = WithNativeMCPProvenance(ctx, p, "discord", "user", "other")
 	if _, err := client.request(ctx, "tools/list", nil, false); err == nil {
 		t.Fatal("mismatched job destination accepted")
 	}
-	client.dmSession = nil
-	if _, err := client.request(prototypeDMContext(), "tools/list", nil, false); err == nil {
+	ctx = prototypeDM(client, valid)
+	p, _ = NativeMCPProvenanceFromContext(ctx)
+	p.Session = nil
+	ctx = WithNativeMCPProvenance(ctx, p, "discord", "user", "dm")
+	if _, err := client.request(ctx, "tools/list", nil, false); err == nil {
 		t.Fatal("missing authenticated session accepted")
 	}
-	prototypeDM(client, valid)
-	client.dmSession.Token = ""
-	if _, err := client.request(prototypeDMContext(), "tools/list", nil, false); err == nil {
+	ctx = prototypeDM(client, valid)
+	p, _ = NativeMCPProvenanceFromContext(ctx)
+	p.Session.Token = ""
+	if _, err := client.request(ctx, "tools/list", nil, false); err == nil {
 		t.Fatal("session without bot token accepted")
 	}
-}
-
-func prototypeDMContext() context.Context {
-	return withNativeMCPDMChat(WithSenderIdentity(context.Background(), "discord", "user"), "dm")
 }
 
 func TestNativeMCPPrototypeDiscoveryAndStructuredCall(t *testing.T) {

@@ -1,13 +1,27 @@
 package bus
 
+import "github.com/bwmarrin/discordgo"
+
+// NativeMCPProvenance is in-memory adapter evidence, not serialized or
+// authentication in itself. The MCP gate rechecks the channel with Session.
+type NativeMCPProvenance struct {
+	Session   *discordgo.Session
+	ChannelID string
+	SenderID  string
+	GuildID   string
+	WebhookID string
+	Bot       bool
+}
+
 type InboundMessage struct {
-	Channel    string            `json:"channel"`
-	SenderID   string            `json:"sender_id"`
-	ChatID     string            `json:"chat_id"`
-	Content    string            `json:"content"`
-	Media      []string          `json:"media,omitempty"`
-	SessionKey string            `json:"session_key"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
+	Channel             string               `json:"channel"`
+	SenderID            string               `json:"sender_id"`
+	ChatID              string               `json:"chat_id"`
+	Content             string               `json:"content"`
+	Media               []string             `json:"media,omitempty"`
+	SessionKey          string               `json:"session_key"`
+	Metadata            map[string]string    `json:"metadata,omitempty"`
+	NativeMCPProvenance *NativeMCPProvenance `json:"-"`
 }
 
 type OutboundAttachment struct {

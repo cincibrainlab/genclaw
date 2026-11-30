@@ -929,7 +929,7 @@ func (c *DiscordChannel) handleMessageUpdate(s *discordgo.Session, m *discordgo.
 
 // processIncomingMessage is the shared handler for both new messages and edits.
 // When editOnly is true the message is silently dropped unless it mentions the bot.
-func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discordgo.Message, editOnly bool) {
+func (c *DiscordChannel) processIncomingMessage(s *discordgo.Session, m *discordgo.Message, editOnly bool) {
 	if m.Author == nil {
 		return
 	}
@@ -1141,7 +1141,14 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 		metadata["reply_author_id"] = strings.TrimSpace(m.ReferencedMessage.Author.ID)
 	}
 
-	c.HandleMessage(senderID, m.ChannelID, content, mediaPaths, metadata)
+	var provenance *bus.NativeMCPProvenance
+	if !editOnly && s != nil && s == c.session {
+		provenance = &bus.NativeMCPProvenance{
+			Session: s, ChannelID: m.ChannelID, SenderID: senderID,
+			GuildID: m.GuildID, WebhookID: m.WebhookID, Bot: m.Author.Bot,
+		}
+	}
+	c.BaseChannel.handleMessage(senderID, m.ChannelID, content, mediaPaths, metadata, provenance)
 }
 
 func (c *DiscordChannel) downloadAttachment(url, filename string) string {

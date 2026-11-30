@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
+	"github.com/sipeed/picoclaw/pkg/bus"
 )
 
 type nativeMCPPrototype struct {
@@ -22,17 +23,27 @@ type nativeMCPPrototype struct {
 	session  string
 	version  string
 	nextID   int
-	// Both values must be supplied by the authenticated adapter, never by a model.
-	dmMessage *discordgo.Message
-	dmSession *discordgo.Session
 }
 
-type nativeMCPDMChatKey struct{}
+type nativeMCPProvenanceKey struct{}
 
-// Only the trusted job entry point may set this; inherited values must be
-// cleared for synthetic and unrelated jobs when this prototype is integrated.
-func withNativeMCPDMChat(ctx context.Context, chatID string) context.Context {
-	return context.WithValue(ctx, nativeMCPDMChatKey{}, chatID)
+// WithNativeMCPProvenance replaces inherited evidence, including with nil.
+// Call only at the job boundary; this value is not authentication by itself.
+func WithNativeMCPProvenance(ctx context.Context, p *bus.NativeMCPProvenance, channel, sender, chat string) context.Context {
+	if p == nil || channel != "discord" || p.ChannelID != chat || p.SenderID != sender || chat == "" || sender == "" {
+		return context.WithValue(ctx, nativeMCPProvenanceKey{}, (*bus.NativeMCPProvenance)(nil))
+	}
+	copy := *p
+	return context.WithValue(ctx, nativeMCPProvenanceKey{}, &copy)
+}
+
+func NativeMCPProvenanceFromContext(ctx context.Context) (*bus.NativeMCPProvenance, bool) {
+	p, ok := ctx.Value(nativeMCPProvenanceKey{}).(*bus.NativeMCPProvenance)
+	if !ok || p == nil {
+		return nil, false
+	}
+	copy := *p
+	return &copy, true
 }
 
 func newNativeMCPPrototype(endpoint string, client *http.Client) *nativeMCPPrototype {
@@ -44,17 +55,16 @@ func (c *nativeMCPPrototype) request(ctx context.Context, method string, params 
 		return nil, errors.New("MCP endpoint or authenticated transport unavailable")
 	}
 	id, ok := SenderIdentityFromContext(ctx)
-	m := c.dmMessage
-	chatID, _ := ctx.Value(nativeMCPDMChatKey{}).(string)
-	if !ok || id.Channel != "discord" || m == nil || m.Author == nil || m.Author.ID == "" || m.Author.ID != id.RawID ||
-		m.Author.Bot || m.WebhookID != "" || m.GuildID != "" || m.ChannelID == "" || m.ChannelID != chatID || c.dmSession == nil || ctx.Err() != nil {
+	p, hasProvenance := NativeMCPProvenanceFromContext(ctx)
+	if !ok || id.Channel != "discord" || !hasProvenance || p.SenderID != id.RawID ||
+		p.Bot || p.WebhookID != "" || p.GuildID != "" || p.ChannelID == "" || p.Session == nil || ctx.Err() != nil {
 		return nil, errors.New("MCP requires a verified personal bot DM")
 	}
-	if !strings.HasPrefix(c.dmSession.Token, "Bot ") || strings.TrimSpace(strings.TrimPrefix(c.dmSession.Token, "Bot ")) == "" {
+	if !strings.HasPrefix(p.Session.Token, "Bot ") || strings.TrimSpace(strings.TrimPrefix(p.Session.Token, "Bot ")) == "" {
 		return nil, errors.New("MCP requires a verified personal bot DM")
 	}
-	channel, err := c.dmSession.Channel(m.ChannelID, discordgo.WithContext(ctx))
-	if err != nil || ctx.Err() != nil || channel == nil || channel.ID != m.ChannelID || channel.GuildID != "" ||
+	channel, err := p.Session.Channel(p.ChannelID, discordgo.WithContext(ctx))
+	if err != nil || ctx.Err() != nil || channel == nil || channel.ID != p.ChannelID || channel.GuildID != "" ||
 		channel.Type != discordgo.ChannelTypeDM || len(channel.Recipients) != 1 ||
 		channel.Recipients[0] == nil || channel.Recipients[0].ID != id.RawID {
 		return nil, errors.New("MCP requires a verified personal bot DM")

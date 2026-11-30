@@ -709,6 +709,7 @@ func (al *AgentLoop) processDirectWithChannel(ctx context.Context, content, sess
 // Each heartbeat is independent and doesn't accumulate context.
 func (al *AgentLoop) ProcessHeartbeat(ctx context.Context, content, channel, chatID string) (string, error) {
 	ctx = tools.WithSenderIdentity(ctx, "", "")
+	ctx = tools.WithNativeMCPProvenance(ctx, nil, "", "", "")
 	result, err := al.runAgentLoop(ctx, processOptions{
 		SessionKey:      "heartbeat",
 		Channel:         channel,
@@ -742,6 +743,11 @@ func (al *AgentLoop) processMessageWithClassification(ctx context.Context, msg b
 		channel, sender = "", ""
 	}
 	ctx = tools.WithSenderIdentity(ctx, channel, sender)
+	provenance := msg.NativeMCPProvenance
+	if synthetic || channel == "" {
+		provenance = nil
+	}
+	ctx = tools.WithNativeMCPProvenance(ctx, provenance, channel, sender, msg.ChatID)
 	// Add message preview to log (show full content for error messages)
 	var logContent string
 	if strings.Contains(msg.Content, "Error:") || strings.Contains(msg.Content, "error") {
