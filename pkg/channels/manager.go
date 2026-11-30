@@ -47,6 +47,18 @@ func NewManager(cfg *config.Config, messageBus *bus.MessageBus) (*Manager, error
 func (m *Manager) initChannels() error {
 	logger.InfoC("channels", "Initializing channel manager")
 
+	if m.config.Channels.Discord.LocalDMOnly {
+		if !m.config.Channels.Discord.Enabled || strings.TrimSpace(m.config.Channels.Discord.Token) == "" {
+			return fmt.Errorf("local DM-only mode requires an enabled Discord test bot")
+		}
+		discord, err := NewDiscordChannel(m.config.Channels.Discord, m.bus)
+		if err != nil {
+			return err
+		}
+		m.channels["discord"] = discord
+		return nil
+	}
+
 	if m.config.Channels.Telegram.Enabled && m.config.Channels.Telegram.Token != "" {
 		logger.DebugC("channels", "Attempting to initialize Telegram channel")
 		telegram, err := NewTelegramChannel(m.config.Channels.Telegram, m.bus)

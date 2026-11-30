@@ -181,10 +181,15 @@ type DiscordArchiveConfig struct {
 }
 
 type DiscordConfig struct {
-	Enabled   bool                 `json:"enabled" env:"PICOCLAW_CHANNELS_DISCORD_ENABLED"`
-	Token     string               `json:"token" env:"PICOCLAW_CHANNELS_DISCORD_TOKEN"`
-	AllowFrom FlexibleStringSlice  `json:"allow_from" env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_FROM"`
-	Archive   DiscordArchiveConfig `json:"archive"`
+	Enabled     bool                 `json:"enabled" env:"PICOCLAW_CHANNELS_DISCORD_ENABLED"`
+	Token       string               `json:"token" env:"PICOCLAW_CHANNELS_DISCORD_TOKEN"`
+	AllowFrom   FlexibleStringSlice  `json:"allow_from" env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_FROM"`
+	Archive     DiscordArchiveConfig `json:"archive"`
+	LocalDMOnly bool                 `json:"local_dm_only" env:"PICOCLAW_CHANNELS_DISCORD_LOCAL_DM_ONLY"`
+	LocalUserID string               `json:"local_user_id" env:"PICOCLAW_CHANNELS_DISCORD_LOCAL_USER_ID"`
+	LocalBotID  string               `json:"local_bot_id" env:"PICOCLAW_CHANNELS_DISCORD_LOCAL_BOT_ID"`
+	APIEndpoint string               `json:"api_endpoint" env:"PICOCLAW_CHANNELS_DISCORD_API_ENDPOINT"`
+	GatewayURL  string               `json:"gateway_url" env:"PICOCLAW_CHANNELS_DISCORD_GATEWAY_URL"`
 }
 
 type MaixCamConfig struct {
@@ -293,9 +298,17 @@ type PubMedToolsConfig struct {
 	APIKey string `json:"api_key" env:"PICOCLAW_TOOLS_PUBMED_API_KEY"`
 }
 
+type NativeMCPConfig struct {
+	Enabled         bool   `json:"enabled" env:"PICOCLAW_TOOLS_NATIVE_MCP_ENABLED"`
+	Endpoint        string `json:"endpoint" env:"PICOCLAW_TOOLS_NATIVE_MCP_ENDPOINT"`
+	ConnectorSocket string `json:"connector_socket" env:"PICOCLAW_TOOLS_NATIVE_MCP_CONNECTOR_SOCKET"`
+	ControlKeyFile  string `json:"control_key_file" env:"PICOCLAW_TOOLS_NATIVE_MCP_CONTROL_KEY_FILE"`
+}
+
 type ToolsConfig struct {
-	Web    WebToolsConfig    `json:"web"`
-	PubMed PubMedToolsConfig `json:"pubmed"`
+	Web       WebToolsConfig    `json:"web"`
+	PubMed    PubMedToolsConfig `json:"pubmed"`
+	NativeMCP NativeMCPConfig   `json:"native_mcp"`
 }
 
 func DefaultConfig() *Config {

@@ -59,6 +59,7 @@ type AgentLoop struct {
 	hooks           *hooks.Dispatcher
 	hookAuditPath   string
 	localMode       bool
+	localDMOnly     bool
 	localBackend    string
 	toolProfile     ToolProfile
 	turnCounter     uint64
@@ -194,6 +195,15 @@ var localPrefetchCitationKeywords = []string{
 // This is shared between main agent and subagents.
 func createToolRegistry(workspace string, restrict bool, cfg *config.Config, msgBus *bus.MessageBus, profile ToolProfile) *tools.ToolRegistry {
 	registry := tools.NewToolRegistry()
+	if cfg.Channels.Discord.LocalDMOnly {
+		if cfg.Tools.NativeMCP.Enabled {
+			registry.Register(tools.NewNativePrototypeTool(cfg.Tools.NativeMCP.Endpoint, cfg.Tools.NativeMCP.ConnectorSocket, cfg.Tools.NativeMCP.ControlKeyFile))
+		}
+		if profile.isSideLane() {
+			return registry.Filtered(tools.ReadOnlyCompatibleTool)
+		}
+		return registry
+	}
 
 	sharedWorkspace := cfg.SharedWorkspacePath()
 	sharedReadOnly := cfg.Agents.Defaults.SharedWorkspaceReadOnly
@@ -230,9 +240,13 @@ func createToolRegistry(workspace string, restrict bool, cfg *config.Config, msg
 	registry.Register(appendFileTool)
 
 	registry.Register(tools.NewRememberTool(workspace, restrict))
-	giteaTool := tools.NewGiteaMCPTool(workspace, restrict)
-	giteaTool.SetSharedWorkspacePolicy(sharedWorkspace, sharedReadOnly)
-	registry.Register(giteaTool)
+	if cfg.Tools.NativeMCP.Enabled {
+		registry.Register(tools.NewNativePrototypeTool(cfg.Tools.NativeMCP.Endpoint, cfg.Tools.NativeMCP.ConnectorSocket, cfg.Tools.NativeMCP.ControlKeyFile))
+	} else {
+		giteaTool := tools.NewGiteaMCPTool(workspace, restrict)
+		giteaTool.SetSharedWorkspacePolicy(sharedWorkspace, sharedReadOnly)
+		registry.Register(giteaTool)
+	}
 
 	// Shell execution
 	execTool := tools.NewExecTool(workspace, restrict)
@@ -354,7 +368,7 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 	profile := opts.ToolProfile.normalized()
 	toolsRegistry := createToolRegistry(workspace, restrict, cfg, msgBus, profile)
 
-	if profile == ToolProfileDefault {
+	if profile == ToolProfileDefault && !cfg.Channels.Discord.LocalDMOnly {
 		// Create subagent manager with its own tool registry
 		subagentManager := tools.NewSubagentManager(provider, cfg.Agents.Defaults.Model, workspace, msgBus, cfg.Agents.Defaults.MaxToolIterations)
 		if cfg.EffectiveMode() == config.ModePhi {
@@ -449,6 +463,7 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 	}
 
 	return &AgentLoop{
+		localDMOnly:     cfg.Channels.Discord.LocalDMOnly,
 		bus:             msgBus,
 		provider:        provider,
 		workspace:       workspace,
@@ -654,6 +669,9 @@ func (al *AgentLoop) publishFinalResponseWithError(ctx context.Context, msg bus.
 }
 
 func (al *AgentLoop) RegisterTool(tool tools.Tool) {
+	if al.localDMOnly {
+		return
+	}
 	al.tools.Register(tool)
 }
 
@@ -709,6 +727,7 @@ func (al *AgentLoop) processDirectWithChannel(ctx context.Context, content, sess
 // Each heartbeat is independent and doesn't accumulate context.
 func (al *AgentLoop) ProcessHeartbeat(ctx context.Context, content, channel, chatID string) (string, error) {
 	ctx = tools.WithSenderIdentity(ctx, "", "")
+	ctx = tools.WithNativeMCPProvenance(ctx, nil, "", "", "")
 	result, err := al.runAgentLoop(ctx, processOptions{
 		SessionKey:      "heartbeat",
 		Channel:         channel,
@@ -742,6 +761,11 @@ func (al *AgentLoop) processMessageWithClassification(ctx context.Context, msg b
 		channel, sender = "", ""
 	}
 	ctx = tools.WithSenderIdentity(ctx, channel, sender)
+	provenance := msg.NativeMCPProvenance
+	if synthetic || channel == "" {
+		provenance = nil
+	}
+	ctx = tools.WithNativeMCPProvenance(ctx, provenance, channel, sender, msg.ChatID)
 	// Add message preview to log (show full content for error messages)
 	var logContent string
 	if strings.Contains(msg.Content, "Error:") || strings.Contains(msg.Content, "error") {
@@ -1830,6 +1854,10 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 			if !opts.Ephemeral {
 				al.sessions.AddFullMessage(opts.SessionKey, toolResultMsg)
 			}
+			hookResult := sanitizeHookText(contentForLLM)
+			if tools.IsGiteaMCPLogSensitive(tc.Name) {
+				hookResult = "[REDACTED]"
+			}
 			al.dispatchHook(ctx, hooks.EventAfterTool, hooks.Context{
 				Timestamp:  time.Now(),
 				TurnID:     opts.TurnID,
@@ -1839,7 +1867,7 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 				Model:      al.model,
 				ToolName:   tc.Name,
 				ToolArgs:   sanitizeHookArgs(tools.ToolLogArgs(tc.Name, tc.Arguments)),
-				ToolResult: sanitizeHookText(contentForLLM),
+				ToolResult: hookResult,
 				Metadata: map[string]any{
 					"iteration": iteration,
 					"is_error":  toolResult.IsError,
@@ -1850,6 +1878,9 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 				errMsg := contentForLLM
 				if errMsg == "" && toolResult.Err != nil {
 					errMsg = toolResult.Err.Error()
+				}
+				if tools.IsGiteaMCPLogSensitive(tc.Name) {
+					errMsg = "[REDACTED]"
 				}
 				al.dispatchHook(ctx, hooks.EventOnError, hooks.Context{
 					Timestamp:    time.Now(),
