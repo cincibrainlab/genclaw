@@ -47,6 +47,7 @@ func TestNativeMCPJobUsesPerRequestConnectorCredentials(t *testing.T) {
 	defer connector.Close()
 
 	var requests atomic.Int32
+	var echo atomic.Bool
 	mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer mock-token" {
 			t.Error("per-user token missing from MCP request")
@@ -59,6 +60,10 @@ func TestNativeMCPJobUsesPerRequestConnectorCredentials(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
 		}
+		if echo.Load() {
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"\u006dock-token"}]}}`, req.ID)
+			return
+		}
 		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{}}`, req.ID)
 	}))
 	defer mcp.Close()
@@ -70,6 +75,11 @@ func TestNativeMCPJobUsesPerRequestConnectorCredentials(t *testing.T) {
 	if _, err := client.request(ctx, "tools/list", nil, false); err != nil {
 		t.Fatal(err)
 	}
+	echo.Store(true)
+	if result, err := client.request(ctx, "tools/list", nil, false); err == nil || len(result) != 0 {
+		t.Fatal("MCP response exposed an escaped access token")
+	}
+	echo.Store(false)
 	if _, err := client.request(ctx, "tools/list", nil, false); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +89,7 @@ func TestNativeMCPJobUsesPerRequestConnectorCredentials(t *testing.T) {
 	if _, err := client.request(WithSenderIdentity(ctx, "discord", "other"), "tools/list", nil, false); err == nil {
 		t.Fatal("different job identity accepted")
 	}
-	if credentials.Load() != 2 || requests.Load() != 2 {
+	if credentials.Load() != 3 || requests.Load() != 3 {
 		t.Fatalf("credential requests=%d MCP requests=%d", credentials.Load(), requests.Load())
 	}
 	if _, err := nativeMCPForJob(ctx, "http://example.com/mcp", socket, capability); err == nil {

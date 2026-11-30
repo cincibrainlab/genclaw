@@ -1836,6 +1836,10 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 			if !opts.Ephemeral {
 				al.sessions.AddFullMessage(opts.SessionKey, toolResultMsg)
 			}
+			hookResult := sanitizeHookText(contentForLLM)
+			if tools.IsGiteaMCPLogSensitive(tc.Name) {
+				hookResult = "[REDACTED]"
+			}
 			al.dispatchHook(ctx, hooks.EventAfterTool, hooks.Context{
 				Timestamp:  time.Now(),
 				TurnID:     opts.TurnID,
@@ -1845,7 +1849,7 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 				Model:      al.model,
 				ToolName:   tc.Name,
 				ToolArgs:   sanitizeHookArgs(tools.ToolLogArgs(tc.Name, tc.Arguments)),
-				ToolResult: sanitizeHookText(contentForLLM),
+				ToolResult: hookResult,
 				Metadata: map[string]any{
 					"iteration": iteration,
 					"is_error":  toolResult.IsError,
@@ -1856,6 +1860,9 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 				errMsg := contentForLLM
 				if errMsg == "" && toolResult.Err != nil {
 					errMsg = toolResult.Err.Error()
+				}
+				if tools.IsGiteaMCPLogSensitive(tc.Name) {
+					errMsg = "[REDACTED]"
 				}
 				al.dispatchHook(ctx, hooks.EventOnError, hooks.Context{
 					Timestamp:    time.Now(),

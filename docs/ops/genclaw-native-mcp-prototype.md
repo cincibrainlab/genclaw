@@ -63,16 +63,18 @@ does not change normal bot message delivery or verify connector credentials.
   token in its OAuth mode, but the actual configured server and mode have not
   been verified. Never use a server that can fall back to a shared credential.
   The bridge accepts HTTPS or literal loopback HTTP only, rejects redirects,
-  and must not be registered until the endpoint's identity, token handling,
-  and response/log redaction are verified. In particular, an untrusted server
-  could echo a credential in a result.
+  and blocks responses containing the current access token in raw or
+  JSON-decoded form. This is not a complete defense against a malicious server
+  encoding or transforming a credential. It must not be registered until the
+  endpoint's identity, token handling, and response/log redaction are verified.
 - Integrate discovery and enforce that calls match discovered operations.
   Every advertised operation, including writes, becomes available; server
   operators control the advertised inventory and must understand this risk.
 - Preserve project-list pagination and incomplete-result protection, bounded
   timeouts/cancellation, safe local uploads, log redaction, and conservative
-  reconciliation guidance for all potentially mutating operations. Hooks
-  currently may receive unredacted tool data; write confirmation remains an
+  reconciliation guidance for all potentially mutating operations. Agent
+  after-tool and tool-error hooks redact `atomicqms_mcp` results, but broader
+  hook and session exposure still needs review; write confirmation remains an
   unresolved separate concern. The prototype does not implement these gates.
 - Confirm MCP protocol version and transport with the actual connector. The
   prototype only accepts JSON responses for protocol version 2025-03-26; it

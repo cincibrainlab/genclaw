@@ -3,13 +3,17 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -59,5 +63,39 @@ func (t nativeJobTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	clone := req.Clone(req.Context())
 	clone.Header.Set("Authorization", "Bearer "+token)
-	return t.base.RoundTrip(clone)
+	resp, err := t.base.RoundTrip(clone)
+	if err != nil {
+		return nil, errors.New("per-job MCP transport unavailable")
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20+1))
+	resp.Body.Close()
+	if err != nil || len(data) > 32<<20 || bytes.Contains(data, []byte(token)) {
+		return nil, errors.New("per-job MCP response unavailable")
+	}
+	var decoded interface{}
+	if json.Unmarshal(data, &decoded) == nil && nativeResponseContainsToken(decoded, token) {
+		return nil, errors.New("per-job MCP response unavailable")
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(data))
+	return resp, nil
+}
+
+func nativeResponseContainsToken(value interface{}, token string) bool {
+	switch v := value.(type) {
+	case string:
+		return strings.Contains(v, token)
+	case []interface{}:
+		for _, item := range v {
+			if nativeResponseContainsToken(item, token) {
+				return true
+			}
+		}
+	case map[string]interface{}:
+		for key, item := range v {
+			if strings.Contains(key, token) || nativeResponseContainsToken(item, token) {
+				return true
+			}
+		}
+	}
+	return false
 }
