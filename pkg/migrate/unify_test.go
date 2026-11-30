@@ -22,6 +22,19 @@ import (
 	"github.com/sipeed/picoclaw/pkg/session"
 )
 
+func TestUnifyRewriteConfigLeavesAlreadyInPlaceWorkspaceUnchanged(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "sciclaw")
+	workspace := filepath.Join(root, "workspaces", "research")
+	raw := []byte(`{"agents":{"defaults":{"workspace":` + strconv.Quote(workspace) + `}}}`)
+	got, changed, _, err := unifyRewriteConfig(raw, root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed || string(got) != string(raw) {
+		t.Fatalf("already-in-place config must not be rewritten: changed=%v, got %s", changed, got)
+	}
+}
+
 func TestUnifyOptionalDirectoryConflict(t *testing.T) {
 	base := t.TempDir()
 	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")

@@ -639,7 +639,11 @@ func unifyRewriteConfig(data []byte, legacyRoot, userRoot string) ([]byte, bool,
 			return filepath.Join("workspaces", "default")
 		} else if rel, err := filepath.Rel(filepath.Join(legacyRoot, "workspaces"), workspace); err == nil &&
 			rel != "." && rel != ".." && !strings.Contains(rel, string(filepath.Separator)) {
-			fields[key] = filepath.Join(userRoot, "workspaces", rel)
+			destination := filepath.Join(userRoot, "workspaces", rel)
+			if workspace == destination {
+				return ""
+			}
+			fields[key] = destination
 			changed = true
 			return filepath.Join("workspaces", rel)
 		}
