@@ -479,7 +479,21 @@ func unifySession(state *unifyRoot, name string, source io.Reader, mode os.FileM
 	if err != nil {
 		return err
 	}
-	return unifyCopyMode(state, filepath.Join(filepath.Dir(name), newKey+".json"), bytes.NewReader(alias), result, mode, time.Time{}, true)
+	aliasName := newKey + ".json"
+	for {
+		skipped := result.FilesSkipped
+		if err := unifyCopyMode(state, filepath.Join(filepath.Dir(name), aliasName), bytes.NewReader(alias), result, mode, time.Time{}, true); err != nil {
+			return err
+		}
+		if result.FilesSkipped == skipped {
+			return nil
+		}
+		var nonce [16]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return err
+		}
+		aliasName = "migration-" + hex.EncodeToString(nonce[:]) + ".json"
+	}
 }
 
 func unifyUserFile(path string) bool {

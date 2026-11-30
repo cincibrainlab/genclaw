@@ -109,6 +109,65 @@ func TestUnifyRoutedSessionHistory(t *testing.T) {
 	}
 }
 
+func TestUnifyRoutedSessionAliasFilenameOccupiedByDifferentKey(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	old, workspace := filepath.Join(legacy, "workspaces", "research"), filepath.Join(user, "workspaces", "research")
+	for _, dir := range []string{old, workspace} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := []byte(`{"routing":{"enabled":true,"mappings":[{"channel":"discord","chat_id":"123","allowed_senders":["u1"],"workspace":` + strconv.Quote(old) + `}]}}`)
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.ParseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := bus.InboundMessage{Channel: "discord", ChatID: "123", SenderID: "u1", Metadata: map[string]string{"is_mention": "true"}}
+	resolver, err := routing.NewResolver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey := resolver.Resolve(msg).SessionKey
+	oldManager := session.NewSessionManager(filepath.Join(old, "sessions"))
+	oldManager.AddMessage(oldKey, "user", "legacy history")
+	if err := oldManager.Save(oldKey); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Routing.Mappings[0].Workspace = workspace
+	resolver, err = routing.NewResolver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKey := resolver.Resolve(msg).SessionKey
+	dir := filepath.Join(paths.WorkspaceStateDirForRoots(workspace, user, state), "sessions")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	occupied := filepath.Join(dir, newKey+".json")
+	original := []byte(`{"key":"other:chat","messages":[{"role":"user","content":"existing history"}]}`)
+	if err := os.WriteFile(occupied, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unify(legacy, user, state, false); err != nil {
+		t.Fatal(err)
+	}
+	manager := session.NewSessionManager(dir)
+	for key, want := range map[string]string{newKey: "legacy history", "other:chat": "existing history"} {
+		history := manager.GetHistory(key)
+		if len(history) != 1 || history[0].Content != want {
+			t.Errorf("history for %q: %+v", key, history)
+		}
+	}
+	after, err := os.ReadFile(occupied)
+	if err != nil || string(after) != string(original) {
+		t.Fatalf("occupied file changed: %v", err)
+	}
+}
+
 func TestAutomaticUnifyConfigOnlyDoesNotRequireUserRoot(t *testing.T) {
 	base := t.TempDir()
 	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
