@@ -12,12 +12,25 @@ Fluxer or AtomicQMS. Its HTTP client must eventually come from a trusted
 per-job connector. No endpoint or credential defaults are defined. Do not
 reuse its session across users or concurrent jobs.
 
+Every prototype HTTP request now requires a matching per-job `discord` sender
+and destination, a non-bot/non-webhook message, and a fresh channel lookup using
+a supplied Discord bot session. The lookup must return a type-1 personal DM
+with no guild and exactly the initiating user as the other recipient. Missing,
+group, guild, mismatched, or failed evidence blocks the MCP request. The gate
+is disconnected: no production code supplies the event, session, or job
+destination. It does not establish that the configured session points to the
+intended Fluxer instance or that the event came from its authenticated gateway;
+those are integration prerequisites. The gate does not change normal bot
+message delivery and does not verify connector credentials.
+
 ## Blockers before wiring to the agent
 
-- Establish a trusted, per-job Fluxer direct-message classification. PR #77
+- Establish trusted adapter-to-job Fluxer provenance. PR #77
   carries an **unverified** sender, not proof of a DM or authentication. Block
   all execution when DM status is absent, uncertain, or represents a guild.
-  Do not send live messages until the coordinator confirms safety.
+  Replace inherited destination context on every job and clear it for synthetic
+  jobs; revalidate restored jobs and test concurrency. Do not send live
+  messages until the coordinator confirms safety.
 - Agree with the connector implementation on endpoint configuration, caller
   authentication, identity integrity, per-user credential lookup/refresh,
   missing and revoked credentials, and transport security. No shared fallback.

@@ -3,10 +3,96 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/bwmarrin/discordgo"
 )
+
+type prototypeRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f prototypeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func prototypeDM(client *nativeMCPPrototype, channel *discordgo.Channel) context.Context {
+	client.dmMessage = &discordgo.Message{ChannelID: "dm", Author: &discordgo.User{ID: "user"}}
+	session, _ := discordgo.New("Bot test")
+	session.Client = &http.Client{Transport: prototypeRoundTrip(func(r *http.Request) (*http.Response, error) {
+		body, _ := json.Marshal(channel)
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
+	})}
+	client.dmSession = session
+	return withNativeMCPDMChat(WithSenderIdentity(context.Background(), "discord", "user"), "dm")
+}
+
+func TestNativeMCPPrototypeRequiresPersonalDM(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	}))
+	defer server.Close()
+	valid := &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "user"}}}
+	tests := []struct {
+		name     string
+		channel  *discordgo.Channel
+		identity string
+		message  *discordgo.Message
+		allow    bool
+	}{
+		{"personal", valid, "user", nil, true},
+		{"missing identity", valid, "", nil, false},
+		{"other identity", valid, "other", nil, false},
+		{"unknown channel", nil, "user", nil, false},
+		{"group", &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeGroupDM, Recipients: []*discordgo.User{{ID: "user"}}}, "user", nil, false},
+		{"guild", &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeGuildText, GuildID: "guild"}, "user", nil, false},
+		{"no recipients", &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM}, "user", nil, false},
+		{"wrong recipient", &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "other"}}}, "user", nil, false},
+		{"wrong channel", &discordgo.Channel{ID: "other", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "user"}}}, "user", nil, false},
+		{"webhook", valid, "user", &discordgo.Message{ChannelID: "dm", WebhookID: "hook", Author: &discordgo.User{ID: "user"}}, false},
+		{"bot", valid, "user", &discordgo.Message{ChannelID: "dm", Author: &discordgo.User{ID: "user", Bot: true}}, false},
+		{"guild event", valid, "user", &discordgo.Message{ChannelID: "dm", GuildID: "guild", Author: &discordgo.User{ID: "user"}}, false},
+		{"guild channel", &discordgo.Channel{ID: "dm", GuildID: "guild", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "user"}}}, "user", nil, false},
+		{"multiple recipients", &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "user"}, {ID: "other"}}}, "user", nil, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newNativeMCPPrototype(server.URL, server.Client())
+			prototypeDM(client, tc.channel)
+			if tc.message != nil {
+				client.dmMessage = tc.message
+			}
+			before := requests
+			ctx := withNativeMCPDMChat(WithSenderIdentity(context.Background(), "discord", tc.identity), "dm")
+			_, err := client.request(ctx, "tools/list", nil, false)
+			if (err == nil) != tc.allow || requests-before != map[bool]int{true: 1, false: 0}[tc.allow] {
+				t.Fatalf("allowed=%v requests=%d err=%v", tc.allow, requests-before, err)
+			}
+		})
+	}
+	client := newNativeMCPPrototype(server.URL, server.Client())
+	prototypeDM(client, valid)
+	ctx := withNativeMCPDMChat(WithSenderIdentity(context.Background(), "discord", "user"), "other")
+	if _, err := client.request(ctx, "tools/list", nil, false); err == nil {
+		t.Fatal("mismatched job destination accepted")
+	}
+	client.dmSession = nil
+	if _, err := client.request(prototypeDMContext(), "tools/list", nil, false); err == nil {
+		t.Fatal("missing authenticated session accepted")
+	}
+	prototypeDM(client, valid)
+	client.dmSession.Token = ""
+	if _, err := client.request(prototypeDMContext(), "tools/list", nil, false); err == nil {
+		t.Fatal("session without bot token accepted")
+	}
+}
+
+func prototypeDMContext() context.Context {
+	return withNativeMCPDMChat(WithSenderIdentity(context.Background(), "discord", "user"), "dm")
+}
 
 func TestNativeMCPPrototypeDiscoveryAndStructuredCall(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +132,7 @@ func TestNativeMCPPrototypeDiscoveryAndStructuredCall(t *testing.T) {
 	defer server.Close()
 
 	client := newNativeMCPPrototype(server.URL, server.Client())
-	ctx := context.Background()
+	ctx := prototypeDM(client, &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "user"}}})
 	if err := client.initialize(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +163,9 @@ func TestNativeMCPPrototypeRejectsMissingTransportAndRepeatedCursor(t *testing.T
 		})
 	}))
 	defer server.Close()
-	if _, err := newNativeMCPPrototype(server.URL, server.Client()).discover(context.Background()); err == nil {
+	client := newNativeMCPPrototype(server.URL, server.Client())
+	ctx := prototypeDM(client, &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "user"}}})
+	if _, err := client.discover(ctx); err == nil {
 		t.Fatal("repeated cursor accepted")
 	}
 }

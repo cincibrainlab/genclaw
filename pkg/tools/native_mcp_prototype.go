@@ -11,6 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 type nativeMCPPrototype struct {
@@ -19,6 +22,17 @@ type nativeMCPPrototype struct {
 	session  string
 	version  string
 	nextID   int
+	// Both values must be supplied by the authenticated adapter, never by a model.
+	dmMessage *discordgo.Message
+	dmSession *discordgo.Session
+}
+
+type nativeMCPDMChatKey struct{}
+
+// Only the trusted job entry point may set this; inherited values must be
+// cleared for synthetic and unrelated jobs when this prototype is integrated.
+func withNativeMCPDMChat(ctx context.Context, chatID string) context.Context {
+	return context.WithValue(ctx, nativeMCPDMChatKey{}, chatID)
 }
 
 func newNativeMCPPrototype(endpoint string, client *http.Client) *nativeMCPPrototype {
@@ -28,6 +42,22 @@ func newNativeMCPPrototype(endpoint string, client *http.Client) *nativeMCPProto
 func (c *nativeMCPPrototype) request(ctx context.Context, method string, params interface{}, notification bool) (json.RawMessage, error) {
 	if c.http == nil || c.endpoint == "" {
 		return nil, errors.New("MCP endpoint or authenticated transport unavailable")
+	}
+	id, ok := SenderIdentityFromContext(ctx)
+	m := c.dmMessage
+	chatID, _ := ctx.Value(nativeMCPDMChatKey{}).(string)
+	if !ok || id.Channel != "discord" || m == nil || m.Author == nil || m.Author.ID == "" || m.Author.ID != id.RawID ||
+		m.Author.Bot || m.WebhookID != "" || m.GuildID != "" || m.ChannelID == "" || m.ChannelID != chatID || c.dmSession == nil || ctx.Err() != nil {
+		return nil, errors.New("MCP requires a verified personal bot DM")
+	}
+	if !strings.HasPrefix(c.dmSession.Token, "Bot ") || strings.TrimSpace(strings.TrimPrefix(c.dmSession.Token, "Bot ")) == "" {
+		return nil, errors.New("MCP requires a verified personal bot DM")
+	}
+	channel, err := c.dmSession.Channel(m.ChannelID, discordgo.WithContext(ctx))
+	if err != nil || ctx.Err() != nil || channel == nil || channel.ID != m.ChannelID || channel.GuildID != "" ||
+		channel.Type != discordgo.ChannelTypeDM || len(channel.Recipients) != 1 ||
+		channel.Recipients[0] == nil || channel.Recipients[0].ID != id.RawID {
+		return nil, errors.New("MCP requires a verified personal bot DM")
 	}
 	c.nextID++
 	body := map[string]interface{}{"jsonrpc": "2.0", "method": method, "params": params}
