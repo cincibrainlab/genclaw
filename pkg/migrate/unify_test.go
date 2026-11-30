@@ -15,7 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/paths"
+	"github.com/sipeed/picoclaw/pkg/routing"
+	"github.com/sipeed/picoclaw/pkg/session"
 )
 
 func TestUnifyOptionalDirectoryConflict(t *testing.T) {
@@ -47,6 +51,140 @@ func TestUnifyOptionalDirectoryConflict(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state, "config.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUnifyRoutedSessionHistory(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	old := filepath.Join(legacy, "workspaces", "research")
+	if err := os.MkdirAll(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"routing":{"enabled":true,"mappings":[{"channel":"discord","chat_id":"123","allowed_senders":["u1"],"workspace":` + strconv.Quote(old) + `}]}}`)
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.ParseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := routing.NewResolver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := bus.InboundMessage{Channel: "discord", ChatID: "123", SenderID: "u1", Metadata: map[string]string{"is_mention": "true"}}
+	oldRoute := resolver.Resolve(msg)
+	if !oldRoute.Allowed {
+		t.Fatalf("old route: %+v", oldRoute)
+	}
+	manager := session.NewSessionManager(filepath.Join(old, "sessions"))
+	manager.AddMessage(oldRoute.SessionKey, "user", "before migration")
+	if err := manager.Save(oldRoute.SessionKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Unify(legacy, user, state, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(filepath.Join(state, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.ParseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver, err = routing.NewResolver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := resolver.Resolve(msg)
+	if !route.Allowed {
+		t.Fatalf("new route: %+v", route)
+	}
+	manager = session.NewSessionManager(filepath.Join(paths.WorkspaceStateDirForRoots(route.Workspace, user, state), "sessions"))
+	history := manager.GetHistory(route.SessionKey)
+	if len(history) != 1 || history[0].Content != "before migration" {
+		t.Fatalf("migrated history for %q: %+v", route.SessionKey, history)
+	}
+}
+
+func TestAutomaticUnifyConfigOnlyDoesNotRequireUserRoot(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	if err := os.Mkdir(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(user, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AutomaticUnify(legacy, user, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnifyRoutedSessionPreservesDestinationConflict(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	old, newWorkspace := filepath.Join(legacy, "workspaces", "research"), filepath.Join(user, "workspaces", "research")
+	for _, dir := range []string{old, newWorkspace} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := []byte(`{"routing":{"enabled":true,"mappings":[{"channel":"discord","chat_id":"123","allowed_senders":["u1"],"workspace":` + strconv.Quote(old) + `,"mode":"phi","local_backend":"ollama","local_model":"model"}]}}`)
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.ParseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := bus.InboundMessage{Channel: "discord", ChatID: "123", SenderID: "u1", Metadata: map[string]string{"is_mention": "true"}}
+	resolver, err := routing.NewResolver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey := resolver.Resolve(msg).SessionKey
+	oldManager := session.NewSessionManager(filepath.Join(old, "sessions"))
+	oldManager.AddMessage(oldKey, "user", "legacy")
+	if err := oldManager.Save(oldKey); err != nil {
+		t.Fatal(err)
+	}
+	sourcePath := filepath.Join(old, "sessions", oldKey+".json")
+	before, err := os.ReadFile(sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Routing.Mappings[0].Workspace = newWorkspace
+	resolver, err = routing.NewResolver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKey := resolver.Resolve(msg).SessionKey
+	dir := filepath.Join(paths.WorkspaceStateDirForRoots(newWorkspace, user, state), "sessions")
+	manager := session.NewSessionManager(dir)
+	manager.AddMessage(newKey, "user", "destination")
+	if err := manager.Save(newKey); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Unify(legacy, user, state, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := session.NewSessionManager(dir).GetHistory(newKey)
+	if len(history) != 1 || history[0].Content != "destination" || len(result.Warnings) == 0 {
+		t.Fatalf("destination history or warning lost: %+v %+v", history, result)
+	}
+	after, err := os.ReadFile(sourcePath)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("source changed: %v", err)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 
 	appconfig "github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/paths"
+	"github.com/sipeed/picoclaw/pkg/routing"
 )
 
 // AutomaticUnify migrates once per root triple. A nil result means an earlier
@@ -146,11 +147,17 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 	if err != nil {
 		return result, errors.New("cannot read legacy config")
 	}
+	legacyConfig, err := appconfig.ParseConfig(data)
+	if err != nil {
+		return result, errors.New("invalid migration config")
+	}
 	data, _, routedDirs, err := unifyRewriteConfig(data, legacyRoot, userRoot)
 	if err != nil {
 		return result, err
 	}
+	needsUser := false
 	err = source.walk(".", func(path string, entry fs.DirEntry) error {
+		needsUser = needsUser || unifyUserFile(path)
 		f, err := source.OpenFile(path, os.O_RDONLY, 0)
 		if err != nil {
 			return err
@@ -169,18 +176,49 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 		return result, err
 	}
 	defer state.Close()
-	user, err := unifyOpenRoot(userRoot, true)
-	if err != nil {
-		return result, err
+	// The destination config takes precedence over the legacy config.
+	// Inspect it before choosing locks; recheck after locking below.
+	configBeforeLock, openErr := state.OpenFile("config.json", os.O_RDONLY, 0)
+	if openErr == nil {
+		before, readErr := io.ReadAll(configBeforeLock)
+		configBeforeLock.Close()
+		if readErr != nil {
+			return result, errors.New("cannot read destination config")
+		}
+		_, _, routedDirs, err = unifyRewriteConfig(before, legacyRoot, userRoot)
+		if err != nil {
+			return result, err
+		}
+	} else if !errors.Is(openErr, fs.ErrNotExist) {
+		return result, openErr
 	}
-	defer user.Close()
-	lockRoots := []*unifyRoot{user, state}
-	if physicalRoots[1] > physicalRoots[2] {
-		lockRoots[0], lockRoots[1] = lockRoots[1], lockRoots[0]
+	needsUser = needsUser || len(routedDirs) != 0
+	var user *unifyRoot
+	userLocked := false
+	lockRoots := []*unifyRoot{state}
+	info, statErr := os.Lstat(userRoot)
+	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return result, errors.New("unsafe migration root")
+	}
+	if needsUser || (statErr == nil && info.IsDir()) {
+		user, err = unifyOpenRoot(userRoot, needsUser)
+		if err != nil && (needsUser || !errors.Is(err, fs.ErrPermission)) {
+			return result, err
+		}
+		if user != nil {
+			defer user.Close()
+			lockRoots = append(lockRoots, user)
+			if physicalRoots[1] < physicalRoots[2] {
+				lockRoots[0], lockRoots[1] = lockRoots[1], lockRoots[0]
+			}
+		}
 	}
 	for _, root := range lockRoots {
 		lock, err := unifyOpenLock(root)
 		if err != nil {
+			if root == user && !needsUser && errors.Is(err, fs.ErrPermission) {
+				continue
+			}
 			return result, err
 		}
 		defer lock.Close()
@@ -188,6 +226,9 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 			return result, err
 		}
 		defer unifyUnlock(lock)
+		if root == user {
+			userLocked = true
+		}
 	}
 	if err := state.Remove(".unify-complete"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return result, err
@@ -231,6 +272,18 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return result, err
+	}
+	if !userLocked && len(routedDirs) != 0 {
+		return result, errors.New("destination config changed during migration; retry")
+	}
+	for _, dir := range routedDirs {
+		if err := user.MkdirAll(dir, 0700); err != nil {
+			return result, fmt.Errorf("create routed workspace: %w", err)
+		}
+	}
+	effectiveConfig, err := appconfig.ParseConfig(data)
+	if err != nil {
+		return result, errors.New("migrated config is not usable")
 	}
 	err = source.walk(".", func(path string, entry fs.DirEntry) error {
 		if path == "config.json" || path == ".unify-complete" || path == ".migration.lock" {
@@ -311,15 +364,19 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 			return unifyCopyMode(target, name, file, result, mode, info.ModTime(), false)
 		}
 		mode := info.Mode().Perm()&0700 | 0400
+		if workspaceName != "" && strings.HasPrefix(relative, "sessions/") &&
+			!strings.Contains(strings.TrimPrefix(relative, "sessions/"), "/") && filepath.Ext(relative) == ".json" {
+			oldWorkspace := filepath.Join(legacyRoot, "workspaces", workspaceName)
+			if strings.HasPrefix(path, "workspace/") {
+				oldWorkspace = filepath.Join(legacyRoot, "workspace")
+			}
+			newWorkspace := filepath.Join(userRoot, "workspaces", workspaceName)
+			return unifySession(state, name, file, mode, oldWorkspace, newWorkspace, legacyConfig, effectiveConfig, result)
+		}
 		return unifyCopyMode(target, name, file, result, mode, time.Time{}, true)
 	})
 	if err != nil {
 		return result, err
-	}
-	for _, dir := range routedDirs {
-		if err := user.MkdirAll(dir, 0700); err != nil {
-			return result, fmt.Errorf("create routed workspace: %w", err)
-		}
 	}
 	if _, err := appconfig.ParseConfig(data); err != nil {
 		return result, errors.New("migrated config is not usable")
@@ -349,6 +406,105 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 		result.unifyReceipt = string(marker)
 	}
 	return result, err
+}
+
+func unifySession(state *unifyRoot, name string, source io.Reader, mode os.FileMode, oldWorkspace, newWorkspace string, legacy, effective *appconfig.Config, result *Result) error {
+	data, err := io.ReadAll(source)
+	if err != nil {
+		return err
+	}
+	skipped := result.FilesSkipped
+	if err := unifyCopyMode(state, name, bytes.NewReader(data), result, mode, time.Time{}, true); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	var key string
+	if json.Unmarshal(data, &fields) != nil || json.Unmarshal(fields["key"], &key) != nil {
+		return nil
+	}
+	newKey := routing.RebaseSessionKey(key, oldWorkspace, newWorkspace, legacy)
+	if newKey == key {
+		newKey = routing.RebaseSessionKey(key, oldWorkspace, newWorkspace, effective)
+	}
+	if newKey == key || newKey != filepath.Base(newKey) || strings.ContainsAny(newKey, `/\`) {
+		return nil
+	}
+	// Only alias the source if its original destination was not a conflict.
+	original, err := state.OpenFile(name, os.O_RDONLY, 0)
+	if err != nil {
+		if result.FilesSkipped > skipped || errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	existing, err := io.ReadAll(original)
+	original.Close()
+	if err != nil || !bytes.Equal(existing, data) {
+		return err
+	}
+	// A session's embedded key, not its filename, is the manager's identity.
+	// ponytail: scans a session directory per alias; index keys if histories grow large.
+	conflict := false
+	err = state.walk(filepath.Dir(name), func(path string, entry fs.DirEntry) error {
+		if filepath.ToSlash(filepath.Dir(path)) != filepath.ToSlash(filepath.Dir(name)) || filepath.Ext(path) != ".json" {
+			return nil
+		}
+		f, err := state.OpenFile(path, os.O_RDONLY, 0)
+		if err != nil {
+			return err
+		}
+		var stored struct {
+			Key string `json:"key"`
+		}
+		decodeErr := json.NewDecoder(f).Decode(&stored)
+		f.Close()
+		if decodeErr == nil && stored.Key == newKey {
+			conflict = true
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if conflict {
+		result.FilesSkipped++
+		result.Warnings = append(result.Warnings, "skipped existing session: "+newKey)
+		return nil
+	}
+	fields["key"], err = json.Marshal(newKey)
+	if err != nil {
+		return err
+	}
+	alias, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	return unifyCopyMode(state, filepath.Join(filepath.Dir(name), newKey+".json"), bytes.NewReader(alias), result, mode, time.Time{}, true)
+}
+
+func unifyUserFile(path string) bool {
+	if strings.HasPrefix(path, "workspace/") {
+		path = strings.TrimPrefix(path, "workspace/")
+	} else if strings.HasPrefix(path, "workspaces/") {
+		_, relative, ok := strings.Cut(strings.TrimPrefix(path, "workspaces/"), "/")
+		if !ok || relative == "" {
+			return false
+		}
+		path = relative
+	} else {
+		part, _, _ := strings.Cut(path, "/")
+		switch part {
+		case "profile", "skills", "templates", "backups", "addons":
+			return true
+		}
+		return false
+	}
+	part, _, _ := strings.Cut(path, "/")
+	switch part {
+	case "sessions", "state", "state.json", "inbound", "hooks", ".venv", "heartbeat.log":
+		return false
+	}
+	return true
 }
 
 func unifyRoots(legacyRoot, userRoot, stateRoot string) ([]string, []string, error) {

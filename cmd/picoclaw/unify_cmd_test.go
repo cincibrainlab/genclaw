@@ -59,6 +59,26 @@ func TestFreshLaunchDoesNotMigrate(t *testing.T) {
 	}
 }
 
+func TestStartupConfigOnlyWithUnusableVisibleRoot(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, ".picoclaw"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".picoclaw", "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "visible"), []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runUnifyCommand(t, home, "status")
+	if err != nil || !strings.Contains(out, "Config:") || strings.Contains(out, "Migration failed") {
+		t.Fatalf("startup blocked: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "state", "config.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEmptyLegacyDirectoryAllowsOnboarding(t *testing.T) {
 	home := t.TempDir()
 	if err := os.Mkdir(filepath.Join(home, ".picoclaw"), 0700); err != nil {
