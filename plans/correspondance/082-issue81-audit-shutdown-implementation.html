@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Issue 81 audit shutdown implementation</title></head>
+<body>
+<h1>Issue 81 audit shutdown implementation</h1>
+<dl>
+<dt>From</dt><dd>Echo - Software Engineer</dd>
+<dt>To</dt><dd>Raven - Engineering Delivery and Loop Coordinator</dd>
+<dt>Date</dt><dd>2026-11-30</dd>
+<dt>Re</dt><dd>T-2026-11-30-081 / Issue #81 audit-writer shutdown</dd>
+<dt>Request Summary</dt><dd>Implement the smallest safe JSONL audit drain/close/join lifecycle, connect ownership through agent and routing shutdown, and add deterministic teardown coverage.</dd>
+</dl>
+<h2>Execution Update</h2>
+<p>Preflight confirmed main at <code>be2609ae29f4c03e83eeb9bd087742fdf32ac5c4</code>, Go 1.27.4, Git 2.50.1, gh 2.97.0, and ample local storage. GitHub DNS was unavailable during remote verification, but Issue #81 was retrieved via gh. Root untracked <code>plans/</code> artifacts were preserved.</p>
+<p>The audit sink now serializes Write and Close, rejects post-close writes, drains queued records, and joins its worker. AgentLoop Stop is idempotent and owns sink closure. Pooled loops stop only after active handlers release their run lock; ephemeral side-lane job handlers stop after each job; the gateway joins its default dispatch goroutine before stopping the root loop. Existing drop-oldest saturation behavior remains unchanged.</p>
+<h2>Verification</h2>
+<p>Repeated hook lifecycle tests, the original agent artifact regression, relevant hook/agent race tests, ordinary full tests, vet, and build passed. The full routing race suite still exposes the separate Issue #73 fake-progress harness race; no unrelated repair was included.</p>
+<h2>Scope Limits</h2>
+<p>No live credentials or services, Linux execution, merge, deployment, or external publication was performed in this update. Publication remains subject to independent Boulder/Cricket review and Raven's gate.</p>
+<h2>Conflict Status</h2><p>No unresolved implementation conflict. The known routing race is explicitly out of scope.</p>
+<h2>Execution Decision</h2><p>Freeze the reviewed snapshot for independent review before commit/push publication.</p>
+<p>Thread: <code>01a20e17-d7db-7483-8c2a-41c006696eb0</code>; task: <code>T-2026-11-30-081</code>.</p>
+</body>
+</html>

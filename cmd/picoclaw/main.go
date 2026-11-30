@@ -1291,6 +1291,7 @@ func agentCmd() {
 
 	msgBus := bus.NewMessageBus()
 	agentLoop := agent.NewAgentLoop(cfg, msgBus, provider)
+	defer agentLoop.Stop()
 
 	// Print agent startup info (only for interactive mode)
 	startupInfo := agentLoop.GetStartupInfo()
@@ -1824,19 +1825,28 @@ func gatewayCmd() {
 	}
 	go watchRoutingReload(ctx, routingDispatcher)
 	fmt.Printf("✓ Routing reload trigger: %s\n", routingReloadTriggerPath())
+	var gatewayDispatchDone chan struct{}
 	if !cfg.Routing.Enabled {
+		gatewayDispatchDone = make(chan struct{})
 		if jobManager != nil {
-			go runGatewayDefaultDispatch(ctx, msgBus, agentLoop, jobManager, routing.LoopTarget{
-				Workspace: cfg.WorkspacePath(),
-				Runtime: routing.RuntimeProfile{
-					Mode:         cfg.EffectiveMode(),
-					LocalBackend: cfg.Agents.Defaults.LocalBackend,
-					LocalModel:   cfg.Agents.Defaults.LocalModel,
-					LocalPreset:  cfg.Agents.Defaults.LocalPreset,
+			go func() {
+				defer close(gatewayDispatchDone)
+				runGatewayDefaultDispatch(ctx, msgBus, agentLoop, jobManager, routing.LoopTarget{
+					Workspace: cfg.WorkspacePath(),
+					Runtime: routing.RuntimeProfile{
+						Mode:         cfg.EffectiveMode(),
+						LocalBackend: cfg.Agents.Defaults.LocalBackend,
+						LocalModel:   cfg.Agents.Defaults.LocalModel,
+						LocalPreset:  cfg.Agents.Defaults.LocalPreset,
+					},
 				},
-			})
+				)
+			}()
 		} else {
-			go agentLoop.Run(ctx)
+			go func() {
+				defer close(gatewayDispatchDone)
+				_ = agentLoop.Run(ctx)
+			}()
 		}
 	}
 
@@ -1864,6 +1874,9 @@ func gatewayCmd() {
 	cronService.Stop()
 	if loopPool != nil {
 		loopPool.Close()
+	}
+	if gatewayDispatchDone != nil {
+		<-gatewayDispatchDone
 	}
 	agentLoop.Stop()
 	channelManager.StopAll(ctx)

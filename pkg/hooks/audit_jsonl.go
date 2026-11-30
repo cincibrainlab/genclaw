@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 )
 
 const (
@@ -12,10 +13,15 @@ const (
 	auditQueueSize = 256
 )
 
+var errAuditSinkClosed = fmt.Errorf("audit sink is closed")
+
 // JSONLAuditSink appends hook entries as JSONL.
 type JSONLAuditSink struct {
-	path  string
-	queue chan []byte
+	path   string
+	queue  chan []byte
+	mu     sync.Mutex
+	closed bool
+	done   chan struct{}
 }
 
 func NewJSONLAuditSink(workspace string) (*JSONLAuditSink, error) {
@@ -30,6 +36,7 @@ func NewJSONLAuditSinkAt(path string) (*JSONLAuditSink, error) {
 	sink := &JSONLAuditSink{
 		path:  path,
 		queue: make(chan []byte, auditQueueSize),
+		done:  make(chan struct{}),
 	}
 	go sink.writeLoop()
 	return sink, nil
@@ -46,6 +53,11 @@ func (s *JSONLAuditSink) Write(entry AuditEntry) error {
 	}
 
 	line := append(b, '\n')
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errAuditSinkClosed
+	}
 	select {
 	case s.queue <- line:
 		return nil
@@ -64,10 +76,25 @@ func (s *JSONLAuditSink) Write(entry AuditEntry) error {
 	return nil
 }
 
+// Close stops accepting new entries, drains queued entries, and waits for the
+// writer goroutine to exit. It is safe to call more than once.
+func (s *JSONLAuditSink) Close() error {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		close(s.queue)
+	}
+	done := s.done
+	s.mu.Unlock()
+	<-done
+	return nil
+}
+
 func (s *JSONLAuditSink) writeLoop() {
 	for line := range s.queue {
 		_ = s.appendLine(line)
 	}
+	close(s.done)
 }
 
 func (s *JSONLAuditSink) appendLine(line []byte) error {

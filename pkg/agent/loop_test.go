@@ -301,6 +301,7 @@ func TestRunAgentLoopRegistersOutputArtifactsFromToolCalls(t *testing.T) {
 		},
 	}
 	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	defer al.Stop()
 
 	msg := bus.InboundMessage{
 		Channel:    "discord",

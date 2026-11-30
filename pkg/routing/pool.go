@@ -159,6 +159,13 @@ func (p *AgentLoopPool) Close() {
 		e.cancel()
 	}
 	p.wg.Wait()
+	for _, e := range entries {
+		e.runMu.Lock()
+		if stopper, ok := e.handler.(interface{ Stop() }); ok {
+			stopper.Stop()
+		}
+		e.runMu.Unlock()
+	}
 }
 
 func (p *AgentLoopPool) ResolveJobHandler(target LoopTarget) (JobRunner, error) {
