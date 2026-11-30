@@ -166,6 +166,26 @@ func TestUnifyRoutedSessionAliasFilenameOccupiedByDifferentKey(t *testing.T) {
 	if err != nil || string(after) != string(original) {
 		t.Fatalf("occupied file changed: %v", err)
 	}
+	manager.AddMessage(newKey, "assistant", "migrated update")
+	if err := manager.Save(newKey); err != nil {
+		t.Fatal(err)
+	}
+	after, err = os.ReadFile(occupied)
+	if err != nil || string(after) != string(original) {
+		t.Fatalf("saving migrated session changed occupied file: %v", err)
+	}
+	manager = session.NewSessionManager(dir)
+	manager.AddMessage("other:chat", "assistant", "existing update")
+	if err := manager.Save("other:chat"); err != nil {
+		t.Fatal(err)
+	}
+	manager = session.NewSessionManager(dir)
+	for key, want := range map[string]string{newKey: "migrated update", "other:chat": "existing update"} {
+		history := manager.GetHistory(key)
+		if len(history) != 2 || history[1].Content != want {
+			t.Errorf("reloaded history for %q: %+v", key, history)
+		}
+	}
 }
 
 func TestAutomaticUnifyConfigOnlyDoesNotRequireUserRoot(t *testing.T) {

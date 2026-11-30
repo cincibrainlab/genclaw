@@ -34,9 +34,12 @@ type Artifact struct {
 
 type SessionManager struct {
 	sessions map[string]*Session
+	files    map[string]string
 	mu       sync.RWMutex
-	storage  string
-	loadErr  error
+	// ponytail: serialize saves per manager; use per-key locks if throughput requires it.
+	saveMu  sync.Mutex
+	storage string
+	loadErr error
 }
 
 var (
@@ -72,6 +75,7 @@ const compactToolMessagePrefix = "Tool output from `"
 func NewSessionManager(storage string, legacy ...string) *SessionManager {
 	sm := &SessionManager{
 		sessions: make(map[string]*Session),
+		files:    make(map[string]string),
 		storage:  storage,
 	}
 
@@ -463,6 +467,8 @@ func (sm *SessionManager) Save(key string) error {
 	if sm.storage == "" {
 		return nil
 	}
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
 	saveStartedAt := time.Now()
 
 	// Validate key to avoid invalid filenames and path traversal.
@@ -491,6 +497,7 @@ func (sm *SessionManager) Save(key string) error {
 		Created: stored.Created,
 		Updated: stored.Updated,
 	}
+	filename := sm.files[key]
 	if len(stored.Messages) > 0 {
 		snapshot.Messages = make([]providers.Message, len(stored.Messages))
 		copy(snapshot.Messages, stored.Messages)
@@ -517,7 +524,10 @@ func (sm *SessionManager) Save(key string) error {
 		return err
 	}
 
-	sessionPath := filepath.Join(sm.storage, key+".json")
+	if filename == "" {
+		filename = key + ".json"
+	}
+	sessionPath := filepath.Join(sm.storage, filename)
 	tmpFile, err := os.CreateTemp(sm.storage, "session-*.tmp")
 	if err != nil {
 		if strings.HasPrefix(key, "discord:") {
@@ -582,7 +592,44 @@ func (sm *SessionManager) Save(key string) error {
 		return err
 	}
 
-	if err := os.Rename(tmpPath, sessionPath); err != nil {
+	// Only replace a file that still belongs to this session. A migrated
+	// alias may live under a different filename, and canonical names can
+	// already contain a different session.
+	replace := false
+	info, statErr := os.Lstat(sessionPath)
+	if statErr == nil && info.Mode().IsRegular() {
+		existing, readErr := os.ReadFile(sessionPath)
+		if readErr != nil {
+			return readErr
+		}
+		var current struct {
+			Key string `json:"key"`
+		}
+		replace = json.Unmarshal(existing, &current) == nil && current.Key == key
+	} else if statErr != nil && !os.IsNotExist(statErr) {
+		return statErr
+	}
+	if replace {
+		err = os.Rename(tmpPath, sessionPath)
+		if err == nil {
+			cleanup = false
+		}
+	} else {
+		// Link rather than rename to ensure an occupied destination is never
+		// replaced, including one created after the check above.
+		err = os.Link(tmpPath, sessionPath)
+		if errors.Is(err, os.ErrExist) {
+			base := strings.TrimSuffix(filepath.Base(tmpPath), ".tmp")
+			for i := 0; ; i++ {
+				sessionPath = filepath.Join(sm.storage, fmt.Sprintf("%s-%d.json", base, i))
+				err = os.Link(tmpPath, sessionPath)
+				if !errors.Is(err, os.ErrExist) {
+					break
+				}
+			}
+		}
+	}
+	if err != nil {
 		if strings.HasPrefix(key, "discord:") {
 			logger.WarnCF("session", "Session save rename failed", map[string]interface{}{
 				"session_key": key,
@@ -593,7 +640,9 @@ func (sm *SessionManager) Save(key string) error {
 		}
 		return err
 	}
-	cleanup = false
+	sm.mu.Lock()
+	sm.files[key] = filepath.Base(sessionPath)
+	sm.mu.Unlock()
 	if strings.HasPrefix(key, "discord:") {
 		elapsed := time.Since(saveStartedAt)
 		fields := map[string]interface{}{
@@ -643,6 +692,9 @@ func (sm *SessionManager) loadSessionsFrom(storage string, onlyMissing bool) err
 		sm.mu.Lock()
 		if _, exists := sm.sessions[session.Key]; !onlyMissing || !exists {
 			sm.sessions[session.Key] = &session
+			if !onlyMissing {
+				sm.files[session.Key] = file.Name()
+			}
 		}
 		sm.mu.Unlock()
 	}

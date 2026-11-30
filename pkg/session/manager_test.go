@@ -11,6 +11,53 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
+func TestSaveNewKeyPreservesDifferentlyKeyedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "new.json")
+	original := []byte(`{"key":"other","messages":[{"role":"user","content":"original"}]}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(dir)
+	sm.AddMessage("new", "user", "new history")
+	if err := sm.Save("new"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != string(original) {
+		t.Fatalf("existing session changed: %v", err)
+	}
+	sm = NewSessionManager(dir)
+	for key, content := range map[string]string{"other": "original", "new": "new history"} {
+		history := sm.GetHistory(key)
+		if len(history) != 1 || history[0].Content != content {
+			t.Errorf("history for %s: %+v", key, history)
+		}
+	}
+}
+
+func TestSaveLegacySessionDoesNotModifyLegacyFile(t *testing.T) {
+	legacy, storage := t.TempDir(), t.TempDir()
+	path := filepath.Join(legacy, "unusual.json")
+	original := []byte(`{"key":"chat","messages":[{"role":"user","content":"legacy"}]}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(storage, legacy)
+	sm.AddMessage("chat", "assistant", "updated")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != string(original) {
+		t.Fatalf("legacy file changed: %v", err)
+	}
+	history := NewSessionManager(storage).GetHistory("chat")
+	if len(history) != 2 || history[1].Content != "updated" {
+		t.Fatalf("updated history: %+v", history)
+	}
+}
+
 func TestSessionManagerListKeysSorted(t *testing.T) {
 	sm := NewSessionManager("")
 	sm.AddMessage("discord:z", "user", "z")
