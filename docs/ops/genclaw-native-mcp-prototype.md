@@ -41,7 +41,8 @@ does not change normal bot message delivery or verify connector credentials.
 - The experimental connector provides owner-only Unix socket
   `POST /v1/access-token` with an opaque per-job bearer capability and no
   identity field. The connector's dynamic job control API in stack commit
-  `a7dd94b` issues capabilities for an attested user and personal-DM job.
+  `66ef7c5` issues capabilities for an attested user and personal-DM job and
+  tombstones cancelled job IDs even when cancellation precedes admission.
   The connector also requires a confidential-client secret for introspection
   and checks the exact stored scope at token release, not throughout the
   lifetime of a released token. Its current allowlist supports `read:user`
@@ -51,25 +52,29 @@ does not change normal bot message delivery or verify connector credentials.
   this socket for each MCP HTTP request and supplies it as a bearer token. An
   unregistered launcher can now admit a random job ID using per-job sender/DM
   evidence, a private control key, and a bounded expiry, then cancel it on
-  return or cancellation. No agent entry point invokes it and no control key
-  provisioning is implemented.
+  return or cancellation. Cancellation supplies the original expiry and any
+  failure is reported as unconfirmed. An unregistered prototype tool reads a
+  supplied control-key file from an owner-only directory and owner-only
+  regular file. No agent entry point invokes it or selects its configuration.
   The owner accepts same-UID callers as trusted **for the local prototype only**:
   a process with the socket owner's privileges can use or inspect capabilities.
-  This is not a production security guarantee. If admission completes after
-  an ambiguous timeout and a cancellation returned 404 first, an orphaned
-  capability may remain until expiry. Confirm cancellation-before-admission
-  semantics with the connector engineer; errors never expose credentials.
+  This is not a production security guarantee. Unconfirmed cancellation may
+  leave a binding until expiry; connector restart clears in-memory state.
 - Local MCP server source accepts request bearer tokens and disables a static
-  token in its OAuth mode, but the actual configured server and mode have not
-  been verified. Never use a server that can fall back to a shared credential.
+  token in its OAuth mode. The owner reports a disposable OAuth-only endpoint
+  at `http://127.0.0.1:13102/mcp` rejects missing and invalid bearers; that
+  observation has not been independently repeated here and successful
+  real-user authorization remains unverified. Never use a server that can
+  fall back to a shared credential.
   The bridge accepts HTTPS or literal loopback HTTP only, rejects redirects,
   and blocks responses containing the current access token in raw or
   JSON-decoded form. This is not a complete defense against a malicious server
   encoding or transforming a credential. It must not be registered until the
   endpoint's identity, token handling, and response/log redaction are verified.
-- Integrate discovery and enforce that calls match discovered operations.
-  Every advertised operation, including writes, becomes available; server
-  operators control the advertised inventory and must understand this risk.
+- The unregistered tool discovers operations and rejects undiscovered calls.
+  It deliberately blocks `project_read` and `create_or_update_file` pending
+  preservation of pagination and upload safeguards; full #62 coverage remains
+  incomplete. Server operators control advertised operations.
 - Preserve project-list pagination and incomplete-result protection, bounded
   timeouts/cancellation, safe local uploads, log redaction, and conservative
   reconciliation guidance for all potentially mutating operations. Agent

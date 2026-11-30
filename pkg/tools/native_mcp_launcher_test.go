@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +36,8 @@ func TestNativeMCPJobAdmissionAndCancellation(t *testing.T) {
 	control := base64.RawURLEncoding.EncodeToString([]byte("01234567890123456789012345678901"))
 	capability := base64.RawURLEncoding.EncodeToString([]byte("abcdefghijabcdefghijabcdefghijab"))
 	var admitted, cancelled string
+	var admissionExpiry int64
+	var rejectCancel atomic.Bool
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+control {
 			t.Error("wrong control authentication")
@@ -54,10 +57,18 @@ func TestNativeMCPJobAdmissionAndCancellation(t *testing.T) {
 				t.Error("invalid job attestation")
 			}
 			admitted = input.JobID
+			admissionExpiry = input.ExpiresAt
 			w.WriteHeader(http.StatusCreated)
 			json.NewEncoder(w).Encode(map[string]string{"capability": capability})
 		case "/v1/jobs/cancel":
+			if input.ExpiresAt != admissionExpiry {
+				t.Error("cancellation did not preserve admission expiry")
+			}
 			cancelled = input.JobID
+			if rejectCancel.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Error("unexpected endpoint")
@@ -79,6 +90,10 @@ func TestNativeMCPJobAdmissionAndCancellation(t *testing.T) {
 	})
 	if err == nil || admitted == "" || cancelled != admitted {
 		t.Fatal("cancelled execution did not revoke the job")
+	}
+	rejectCancel.Store(true)
+	if err := withNativeMCPJob(ctx, "http://127.0.0.1:1234/mcp", socket, control, func(context.Context, *nativeMCPPrototype) error { return nil }); err == nil {
+		t.Fatal("unconfirmed cancellation accepted")
 	}
 	admitted, cancelled = "", ""
 	if err := withNativeMCPJob(context.Background(), "http://127.0.0.1:1234/mcp", socket, control, func(context.Context, *nativeMCPPrototype) error { t.Error("callback invoked"); return nil }); err == nil {

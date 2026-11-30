@@ -68,7 +68,7 @@ func withNativeMCPJob(ctx context.Context, endpoint, socket, control string, run
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if _, err := request(cleanup, "/v1/jobs/cancel", map[string]string{"job_id": jobID}, http.StatusNoContent); err != nil {
+		if _, err := request(cleanup, "/v1/jobs/cancel", map[string]interface{}{"job_id": jobID, "expires_at": expires.Unix()}, http.StatusNoContent); err != nil {
 			result = errors.Join(result, errors.New("per-job MCP cancellation unconfirmed"))
 		}
 	}()
