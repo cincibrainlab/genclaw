@@ -28,4 +28,8 @@ Focused hook and agent tests passed repeatedly. Relevant hooks/agent race tests 
 
 ## Limitations
 
-Linux-specific execution and live services were not available in this local environment. No credentials, external service, merge, or deployment operation was used.
+Cricket Linux focused hooks/agent/pool race suites passed 20 repetitions on Go 1.25.7 linux/amd64 using image digest `sha256:564e366a28ad1d70f460a2b97d1d299a562f08707eb0ecb24b659e5bd6c108e1`. The broader Linux ordinary suite remains pending at publication time and must not be treated as passed. No live services or credentials were used. No merge or deployment operation is included.
+
+## Independent review request
+
+Review the exact base `be2609ae29f4c03e83eeb9bd087742fdf32ac5c4` and head `e50c272e77c40149cf66fb213922c5fb20e3effa`. Verify audit Write/Close drain and rejection semantics, concurrent teardown, AgentLoop idempotent ownership, gateway dispatch joining, pooled-entry admission and active-handler drain ordering, side-lane cleanup, test cleanup, and the separate Issue #73 race limitation. Do not merge or deploy.
