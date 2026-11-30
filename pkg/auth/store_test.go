@@ -2,9 +2,10 @@ package auth
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/paths"
 )
 
 func TestAuthCredentialIsExpired(t *testing.T) {
@@ -91,6 +92,8 @@ func TestStoreFilePermissions(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", "")
 	defer os.Setenv("HOME", origHome)
 
 	cred := &AuthCredential{
@@ -102,7 +105,7 @@ func TestStoreFilePermissions(t *testing.T) {
 		t.Fatalf("SetCredential() error: %v", err)
 	}
 
-	path := filepath.Join(tmpDir, ".sciclaw", "auth.json")
+	path := paths.AuthPath()
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("Stat() error: %v", err)

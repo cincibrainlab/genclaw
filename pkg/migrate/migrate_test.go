@@ -255,6 +255,7 @@ func TestConvertConfig(t *testing.T) {
 	})
 
 	t.Run("agent defaults", func(t *testing.T) {
+		t.Setenv("SCICLAW_HOME", "")
 		data := map[string]interface{}{
 			"agents": map[string]interface{}{
 				"defaults": map[string]interface{}{
@@ -280,8 +281,8 @@ func TestConvertConfig(t *testing.T) {
 		if cfg.Agents.Defaults.Temperature != 0.5 {
 			t.Errorf("Temperature = %f, want %f", cfg.Agents.Defaults.Temperature, 0.5)
 		}
-		if cfg.Agents.Defaults.Workspace != "~/sciclaw/workspaces/default" {
-			t.Errorf("Workspace = %q, want %q", cfg.Agents.Defaults.Workspace, "~/sciclaw/workspaces/default")
+		if cfg.Agents.Defaults.Workspace != "~/genclaw/workspaces/default" {
+			t.Errorf("Workspace = %q, want %q", cfg.Agents.Defaults.Workspace, "~/genclaw/workspaces/default")
 		}
 	})
 
@@ -605,13 +606,16 @@ func TestFindOpenClawConfig(t *testing.T) {
 }
 
 func TestRewriteWorkspacePath(t *testing.T) {
+	t.Setenv("SCICLAW_HOME", "")
 	tests := []struct {
 		name  string
 		input string
 		want  string
 	}{
-		{"default path", "~/.openclaw/workspace", "~/sciclaw/workspaces/default"},
+		{"default path", "~/.openclaw/workspace", "~/genclaw/workspaces/default"},
 		{"custom path", "/custom/path", "/custom/path"},
+		{"custom openclaw path", "~/.openclaw/custom", "~/.openclaw/custom"},
+		{"similarly named custom path", "/data/.openclaw-backup", "/data/.openclaw-backup"},
 		{"empty", "", ""},
 	}
 	for _, tt := range tests {
