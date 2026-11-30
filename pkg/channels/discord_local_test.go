@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -178,6 +179,73 @@ func TestDiscordLocalModeRejectsWrongBotBeforeGateway(t *testing.T) {
 	}
 	if requests.Load() != 1 {
 		t.Fatal("unexpected request before refusing wrong bot")
+	}
+}
+
+func TestDiscordLocalModeRejectsGuildMembershipBeforeGateway(t *testing.T) {
+	for _, body := range []string{`[{"id":"1"}]`, `null`, "unavailable"} {
+		t.Run(body, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				switch r.URL.Path {
+				case "/api/v9/users/@me":
+					w.Write([]byte(`{"id":"789","bot":true}`))
+				case "/api/v9/users/@me/guilds":
+					if body == "unavailable" {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					w.Write([]byte(body))
+				default:
+					t.Errorf("unexpected request %q", r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			cfg := config.DiscordConfig{Token: "test", LocalDMOnly: true, LocalUserID: "456", LocalBotID: "789", APIEndpoint: server.URL + "/", GatewayURL: "ws" + strings.TrimPrefix(server.URL, "http") + "/gateway"}
+			ch, err := NewDiscordChannel(cfg, bus.NewMessageBus())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ch.Start(context.Background()); err == nil || requests.Load() != 2 {
+				t.Fatalf("guild membership was not rejected before gateway: %v", err)
+			}
+		})
+	}
+}
+
+func TestDiscordLocalModeChecksEmptyGuildsBeforeGateway(t *testing.T) {
+	var order []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		order = append(order, r.URL.Path)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v9/users/@me":
+			w.Write([]byte(`{"id":"789","bot":true}`))
+		case "/api/v9/users/@me/guilds":
+			w.Write([]byte(`[]`))
+		case "/gateway/":
+			w.WriteHeader(http.StatusBadRequest)
+		default:
+			t.Errorf("unexpected request %q", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	cfg := config.DiscordConfig{Token: "test", LocalDMOnly: true, LocalUserID: "456", LocalBotID: "789", APIEndpoint: server.URL + "/", GatewayURL: "ws" + strings.TrimPrefix(server.URL, "http") + "/gateway"}
+	ch, err := NewDiscordChannel(cfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.Start(context.Background()); err == nil {
+		t.Fatal("mock gateway unexpectedly accepted connection")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 3 || order[0] != "/api/v9/users/@me" || order[1] != "/api/v9/users/@me/guilds" || order[2] != "/gateway/" {
+		t.Fatalf("unsafe startup order: %v", order)
 	}
 }
 

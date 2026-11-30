@@ -80,8 +80,8 @@ the operator-confirmed Fluxer compatibility origin and a single test user:
 
 Provide the **separate test bot token** privately via
 `PICOCLAW_CHANNELS_DISCORD_TOKEN`, not in the config or chat. This mode rejects
-the identified shared-admin bot ID, verifies the token's bot ID before opening
-the gateway, disables other channels and slash commands, and accepts or sends
+the identified shared-admin bot ID, verifies the token's bot ID and an empty
+guild list before opening the gateway, disables other channels and slash commands, and accepts or sends
 only a verified one-to-one DM with the configured user. Interactions and edited
 messages are ignored; typing, history, attachments, progress and replies are
 guarded. The model-facing registry contains only the native MCP tool, and has

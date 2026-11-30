@@ -268,6 +268,10 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 		if err != nil || bot == nil || !bot.Bot || bot.ID != c.config.LocalBotID || bot.ID == "1572071907132440576" {
 			return errors.New("local DM-only bot identity could not be verified")
 		}
+		guilds, err := c.session.UserGuilds(1, "", "", false, discordgo.WithContext(ctx))
+		if err != nil || guilds == nil || len(guilds) != 0 {
+			return errors.New("local DM-only bot guild memberships could not be verified empty")
+		}
 	}
 	if err := c.session.Open(); err != nil {
 		// Graceful fallback for deployments where Message Content intent is not granted.
