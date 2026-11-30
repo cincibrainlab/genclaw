@@ -18,6 +18,95 @@ import (
 	"github.com/sipeed/picoclaw/pkg/paths"
 )
 
+func TestUnifyOptionalDirectoryConflict(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	for _, dir := range []string{filepath.Join(legacy, "skills", "one"), user} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{
+		filepath.Join(legacy, "config.json"):               "{}",
+		filepath.Join(legacy, "skills", "one", "skill.md"): "old",
+		filepath.Join(user, "skills"):                      "existing",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Unify(legacy, user, state, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Warnings) == 0 || result.FilesSkipped == 0 {
+		t.Fatalf("missing conflict warning: %+v", result)
+	}
+	if data, err := os.ReadFile(filepath.Join(user, "skills")); err != nil || string(data) != "existing" {
+		t.Fatalf("destination changed: %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnifyLargeFilesUseBoundedMemory(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	if err := os.Mkdir(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(legacy, "large"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(64 << 20); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := Unify(legacy, user, state, false); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if used := after.TotalAlloc - before.TotalAlloc; used > 16<<20 {
+		t.Fatalf("copy allocated %d bytes for a 64 MiB file", used)
+	}
+	if info, err := os.Stat(filepath.Join(state, "large")); err != nil || info.Size() != 64<<20 {
+		t.Fatalf("large file not copied intact: %v %v", info, err)
+	}
+}
+
+type failingUnifyReader struct{}
+
+func (failingUnifyReader) Read([]byte) (int, error) {
+	return 0, fmt.Errorf("source must not be read")
+}
+
+func TestUnifyCopySkipsExistingWithoutReadingSource(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "existing"), []byte("kept"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := unifyOpenRoot(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	result := &Result{}
+	if err := unifyCopyMode(root, "existing", failingUnifyReader{}, result, 0600, time.Time{}, true); err != nil {
+		t.Fatal(err)
+	}
+	if result.FilesSkipped != 1 || len(result.Warnings) != 1 {
+		t.Fatalf("missing conflict report: %+v", result)
+	}
+}
+
 func TestAutomaticUnifySkipsCompletedAndRetriesPending(t *testing.T) {
 	base := t.TempDir()
 	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")

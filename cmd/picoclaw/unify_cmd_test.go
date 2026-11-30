@@ -59,6 +59,33 @@ func TestFreshLaunchDoesNotMigrate(t *testing.T) {
 	}
 }
 
+func TestEmptyLegacyDirectoryAllowsOnboarding(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, ".picoclaw"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runUnifyCommand(t, home, "onboard", "--yes"); err != nil || strings.Contains(out, "Migration failed") {
+		t.Fatalf("onboarding blocked: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "state", "config.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyDataWithoutConfigBlocksOnboarding(t *testing.T) {
+	home := t.TempDir()
+	legacy := filepath.Join(home, ".picoclaw")
+	if err := os.Mkdir(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "auth.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runUnifyCommand(t, home, "onboard", "--yes"); err == nil || !strings.Contains(out, "Migration failed") {
+		t.Fatalf("broken installation ignored: %v %s", err, out)
+	}
+}
+
 func TestOpenClawDryRunRemainsSeparate(t *testing.T) {
 	home := t.TempDir()
 	for _, dir := range []string{".picoclaw", ".openclaw"} {

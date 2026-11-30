@@ -289,11 +289,7 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 				target = user
 			}
 		}
-		bytes, err := io.ReadAll(file)
-		file.Close()
-		if err != nil {
-			return err
-		}
+		defer file.Close()
 		if path == "auth.json" {
 			mode := info.Mode().Perm() & 0600
 			if mode&0400 == 0 {
@@ -307,15 +303,19 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 					return statErr
 				}
 				if info.ModTime().After(existing.ModTime()) {
+					bytes, err := io.ReadAll(file)
+					if err != nil {
+						return err
+					}
 					return unifyReplaceMode(state, path, bytes, result, mode, info.ModTime())
 				}
 			} else if !errors.Is(statErr, fs.ErrNotExist) {
 				return statErr
 			}
-			return unifyCopyMode(target, name, bytes, result, mode, info.ModTime())
+			return unifyCopyMode(target, name, file, result, mode, info.ModTime(), false)
 		}
 		mode := info.Mode().Perm()&0700 | 0400
-		return unifyCopyMode(target, name, bytes, result, mode, time.Time{})
+		return unifyCopyMode(target, name, file, result, mode, time.Time{}, true)
 	})
 	if err != nil {
 		return result, err
@@ -606,12 +606,23 @@ func unifyPhysicalPath(path string) (string, error) {
 
 // unifyCopy creates a private file without replacing an existing destination.
 func unifyCopy(root *unifyRoot, name string, data []byte, result *Result) error {
-	return unifyCopyMode(root, name, data, result, 0600, time.Time{})
+	return unifyCopyMode(root, name, bytes.NewReader(data), result, 0600, time.Time{}, false)
 }
 
-func unifyCopyMode(root *unifyRoot, name string, data []byte, result *Result, mode os.FileMode, modTime time.Time) error {
+func unifyCopyMode(root *unifyRoot, name string, data io.Reader, result *Result, mode os.FileMode, modTime time.Time, optional bool) error {
 	destination := name
 	if err := root.MkdirAll(filepath.Dir(name), 0700); err != nil {
+		if optional {
+			for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
+				f, openErr := root.OpenFile(dir, os.O_RDONLY, 0)
+				if openErr == nil {
+					f.Close()
+					result.FilesSkipped++
+					result.Warnings = append(result.Warnings, "skipped existing file: "+destination)
+					return nil
+				}
+			}
+		}
 		return err
 	}
 	parent, err := root.Subdir(filepath.Dir(name))
@@ -621,6 +632,16 @@ func unifyCopyMode(root *unifyRoot, name string, data []byte, result *Result, mo
 	defer parent.Close()
 	root = parent
 	name = filepath.Base(name)
+	existing, err := root.OpenFile(name, os.O_RDONLY, 0)
+	if err == nil {
+		existing.Close()
+		result.FilesSkipped++
+		result.Warnings = append(result.Warnings, "skipped existing file: "+destination)
+		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
@@ -635,7 +656,7 @@ func unifyCopyMode(root *unifyRoot, name string, data []byte, result *Result, mo
 		f.Close()
 		return err
 	}
-	_, writeErr := f.Write(data)
+	_, writeErr := io.Copy(f, data)
 	if writeErr == nil && !modTime.IsZero() {
 		writeErr = root.Chtimes(temp, modTime)
 	}

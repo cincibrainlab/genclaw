@@ -174,12 +174,21 @@ func main() {
 		!isCommandHelp(command, os.Args[2:]) {
 		legacy, err := legacyUnifyRoot()
 		if err == nil {
-			_, err = os.Lstat(legacy)
+			var info os.FileInfo
+			info, err = os.Lstat(legacy)
 			if os.IsNotExist(err) {
 				err = nil
 			} else if err == nil {
 				var result *migrate.Result
-				result, err = migrate.AutomaticUnify(legacy, paths.UserHome(), paths.StateHome())
+				empty := false
+				if info.IsDir() {
+					var entries []os.DirEntry
+					entries, err = os.ReadDir(legacy)
+					empty = err == nil && len(entries) == 0
+				}
+				if err == nil && !empty {
+					result, err = migrate.AutomaticUnify(legacy, paths.UserHome(), paths.StateHome())
+				}
 				if err == nil && result != nil {
 					for _, warning := range result.Warnings {
 						fmt.Fprintln(os.Stderr, "Migration:", warning)
