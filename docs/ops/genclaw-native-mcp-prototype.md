@@ -6,11 +6,11 @@ CLI and its existing credential behavior. Do not deploy this branch as a
 per-user or DM-only solution; do not use a shared administrator credential.
 
 The prototype accepts an endpoint and an HTTP client from its caller, performs
-MCP initialization, paginated tool discovery, and structured tool calls. It
-does not choose an authentication scheme, source credentials, or connect to
-Fluxer or AtomicQMS. Its HTTP client must eventually come from a trusted
-per-job connector. No endpoint or credential defaults are defined. Do not
-reuse its session across users or concurrent jobs.
+MCP initialization, paginated tool discovery, and structured tool calls. An
+unregistered per-job bridge can request a credential from the experimental
+connector and send it to an MCP server; no production job or tool invokes it.
+No endpoint or credential defaults are defined. Do not reuse its session across
+users or concurrent jobs.
 
 Every prototype HTTP request now requires a matching per-job `discord` sender
 and destination, a non-bot/non-webhook message, and a fresh channel lookup using
@@ -48,12 +48,21 @@ does not change normal bot message delivery or verify connector credentials.
   lifetime of a released token. Its current allowlist supports `read:user`
   and `read:user read:repository`. Do not mint capabilities in the model, accept
   raw sender IDs as proof, bypass introspection, or assume this is production
-  least privilege. The unregistered Unix-socket client only exercises this
-  protocol; no trusted capability launcher or MCP credential handoff is wired.
-  The model-accessible shell and connector must not share a UID: a process with
-  the socket owner's privileges can potentially use or inspect capabilities.
-  The connector's startup-only bindings cannot admit independently arriving
-  concurrent jobs without a trusted dynamic provisioning mechanism.
+  least privilege. The unregistered per-job bridge obtains a token through
+  this socket for each MCP HTTP request and supplies it as a bearer token. No
+  trusted capability launcher or registered agent tool is wired.
+  The owner accepts same-UID callers as trusted **for the local prototype only**:
+  a process with the socket owner's privileges can use or inspect capabilities.
+  This is not a production security guarantee. The connector's startup-only
+  bindings cannot admit independently arriving concurrent jobs without a
+  trusted dynamic provisioning mechanism.
+- Local MCP server source accepts request bearer tokens and disables a static
+  token in its OAuth mode, but the actual configured server and mode have not
+  been verified. Never use a server that can fall back to a shared credential.
+  The bridge accepts HTTPS or literal loopback HTTP only, rejects redirects,
+  and must not be registered until the endpoint's identity, token handling,
+  and response/log redaction are verified. In particular, an untrusted server
+  could echo a credential in a result.
 - Integrate discovery and enforce that calls match discovered operations.
   Every advertised operation, including writes, becomes available; server
   operators control the advertised inventory and must understand this risk.
