@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -49,6 +50,7 @@ var (
 	errSessionLoadTimed = errors.New("session load timed out")
 	readDir             = os.ReadDir
 	readFile            = os.ReadFile
+	linkSessionFile     = os.Link
 )
 
 const (
@@ -617,16 +619,28 @@ func (sm *SessionManager) Save(key string) error {
 	} else {
 		// Link rather than rename to ensure an occupied destination is never
 		// replaced, including one created after the check above.
-		err = os.Link(tmpPath, sessionPath)
-		if errors.Is(err, os.ErrExist) {
-			base := strings.TrimSuffix(filepath.Base(tmpPath), ".tmp")
-			for i := 0; ; i++ {
-				sessionPath = filepath.Join(sm.storage, fmt.Sprintf("%s-%d.json", base, i))
-				err = os.Link(tmpPath, sessionPath)
-				if !errors.Is(err, os.ErrExist) {
-					break
+		base := strings.TrimSuffix(filepath.Base(tmpPath), ".tmp")
+		for i := 0; ; i++ {
+			err = linkSessionFile(tmpPath, sessionPath)
+			if errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EPERM) {
+				// Without hard links, atomically rename into an unoccupied name.
+				// This assumes no other process creates session files concurrently.
+				_, statErr := os.Lstat(sessionPath)
+				if os.IsNotExist(statErr) {
+					err = os.Rename(tmpPath, sessionPath)
+					if err == nil {
+						cleanup = false
+					}
+				} else if statErr != nil {
+					err = statErr
+				} else {
+					err = os.ErrExist
 				}
 			}
+			if !errors.Is(err, os.ErrExist) {
+				break
+			}
+			sessionPath = filepath.Join(sm.storage, fmt.Sprintf("%s-%d.json", base, i))
 		}
 	}
 	if err != nil {
@@ -639,6 +653,18 @@ func (sm *SessionManager) Save(key string) error {
 			})
 		}
 		return err
+	}
+	dir, err := os.Open(sm.storage)
+	if err != nil {
+		return err
+	}
+	err = dir.Sync()
+	closeErr := dir.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	sm.mu.Lock()
 	sm.files[key] = filepath.Base(sessionPath)
@@ -669,6 +695,9 @@ func (sm *SessionManager) loadSessionsFrom(storage string, onlyMissing bool) err
 		return err
 	}
 
+	loaded := make(map[string]*Session)
+	names := make(map[string]string)
+	regular := make(map[string]bool)
 	for _, file := range files {
 		if file.IsDir() {
 			continue
@@ -689,15 +718,24 @@ func (sm *SessionManager) loadSessionsFrom(storage string, onlyMissing bool) err
 			continue
 		}
 
-		sm.mu.Lock()
-		if _, exists := sm.sessions[session.Key]; !onlyMissing || !exists {
-			sm.sessions[session.Key] = &session
+		isRegular := file.Type().IsRegular()
+		if regular[session.Key] && !isRegular {
+			continue
+		}
+		loaded[session.Key] = &session
+		names[session.Key] = file.Name()
+		regular[session.Key] = isRegular
+	}
+	sm.mu.Lock()
+	for key, session := range loaded {
+		if _, exists := sm.sessions[key]; !onlyMissing || !exists {
+			sm.sessions[key] = session
 			if !onlyMissing {
-				sm.files[session.Key] = file.Name()
+				sm.files[key] = names[key]
 			}
 		}
-		sm.mu.Unlock()
 	}
+	sm.mu.Unlock()
 
 	return nil
 }

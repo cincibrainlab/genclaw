@@ -5,11 +5,80 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
+
+func TestSaveWithoutHardLinks(t *testing.T) {
+	old := linkSessionFile
+	linkSessionFile = func(string, string) error { return syscall.ENOTSUP }
+	defer func() { linkSessionFile = old }()
+	dir := t.TempDir()
+	original := []byte(`{"key":"other","messages":[]}`)
+	if err := os.WriteFile(filepath.Join(dir, "chat.json"), original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(dir)
+	sm.AddMessage("chat", "user", "saved")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "chat.json")); err != nil || string(data) != string(original) {
+		t.Fatalf("collision changed: %v", err)
+	}
+	history := NewSessionManager(dir).GetHistory("chat")
+	if len(history) != 1 || history[0].Content != "saved" {
+		t.Fatalf("history: %+v", history)
+	}
+}
+
+func TestPrimarySymlinkPrecedesLegacyRegular(t *testing.T) {
+	primary, legacy, external := t.TempDir(), t.TempDir(), t.TempDir()
+	target := filepath.Join(external, "history")
+	if err := os.WriteFile(target, []byte(`{"key":"chat","messages":[{"role":"user","content":"primary"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(primary, "z.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "chat.json"), []byte(`{"key":"chat","messages":[{"role":"user","content":"legacy"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	history := NewSessionManager(primary, legacy).GetHistory("chat")
+	if len(history) != 1 || history[0].Content != "primary" {
+		t.Fatalf("history: %+v", history)
+	}
+}
+
+func TestSymlinkHistorySurvivesSaveReload(t *testing.T) {
+	dir, external := t.TempDir(), t.TempDir()
+	target := filepath.Join(external, "history")
+	original := []byte(`{"key":"chat","messages":[{"role":"user","content":"old"}]}`)
+	if err := os.WriteFile(target, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "z.json")); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(dir)
+	if history := sm.GetHistory("chat"); len(history) != 1 || history[0].Content != "old" {
+		t.Fatalf("symlink history: %+v", history)
+	}
+	sm.AddMessage("chat", "assistant", "new")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != string(original) {
+		t.Fatalf("symlink target changed: %v", err)
+	}
+	history := NewSessionManager(dir).GetHistory("chat")
+	if len(history) != 2 || history[1].Content != "new" {
+		t.Fatalf("reloaded history: %+v", history)
+	}
+}
 
 func TestSaveNewKeyPreservesDifferentlyKeyedFile(t *testing.T) {
 	dir := t.TempDir()
