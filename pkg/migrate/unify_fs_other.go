@@ -20,7 +20,6 @@ func (*unifyRoot) SyncDir(string) error              { return errUnifyUnsupporte
 func (*unifyRoot) OpenFile(string, int, os.FileMode) (*os.File, error) {
 	return nil, errUnifyUnsupported
 }
-func (*unifyRoot) ReadFile(string) ([]byte, error)                    { return nil, errUnifyUnsupported }
 func (*unifyRoot) MkdirAll(string, os.FileMode) error                 { return errUnifyUnsupported }
 func (*unifyRoot) Remove(string) error                                { return errUnifyUnsupported }
 func (*unifyRoot) Chtimes(string, time.Time) error                    { return errUnifyUnsupported }

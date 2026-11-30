@@ -4,7 +4,6 @@ package migrate
 
 import (
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -151,15 +150,6 @@ func (r *unifyRoot) mkdirAll(path string, perm os.FileMode, syncDir func(int) er
 		fd = next
 	}
 	return nil
-}
-
-func (r *unifyRoot) ReadFile(name string) ([]byte, error) {
-	f, err := r.OpenFile(name, os.O_RDONLY, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(f)
 }
 
 func (r *unifyRoot) fileOp(name string, fn func(int, string) error) error {

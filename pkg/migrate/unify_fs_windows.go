@@ -126,13 +126,6 @@ func unifyPrivateWindowsFile(path string) error {
 		nil, nil, dacl, nil)
 }
 
-func (r *unifyRoot) ReadFile(name string) ([]byte, error) {
-	if err := r.check(name); err != nil {
-		return nil, err
-	}
-	return r.root.ReadFile(name)
-}
-
 func (r *unifyRoot) MkdirAll(name string, mode os.FileMode) error {
 	if name == "." || name == "" {
 		return nil
