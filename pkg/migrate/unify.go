@@ -303,11 +303,7 @@ func Unify(legacyRoot, userRoot, stateRoot string, dryRun bool) (_ *Result, retE
 					return statErr
 				}
 				if info.ModTime().After(existing.ModTime()) {
-					bytes, err := io.ReadAll(file)
-					if err != nil {
-						return err
-					}
-					return unifyReplaceMode(state, path, bytes, result, mode, info.ModTime())
+					return unifyReplaceMode(state, path, file, result, mode, info.ModTime())
 				}
 			} else if !errors.Is(statErr, fs.ErrNotExist) {
 				return statErr
@@ -498,10 +494,10 @@ func unifyRewriteConfig(data []byte, legacyRoot, userRoot string) ([]byte, bool,
 }
 
 func unifyReplace(root *unifyRoot, name string, data []byte, result *Result) error {
-	return unifyReplaceMode(root, name, data, result, 0600, time.Time{})
+	return unifyReplaceMode(root, name, bytes.NewReader(data), result, 0600, time.Time{})
 }
 
-func unifyReplaceMode(root *unifyRoot, name string, data []byte, result *Result, mode os.FileMode, modTime time.Time) error {
+func unifyReplaceMode(root *unifyRoot, name string, data io.Reader, result *Result, mode os.FileMode, modTime time.Time) error {
 	original, err := root.OpenFile(name, os.O_RDONLY, 0)
 	if err != nil {
 		return err
@@ -511,11 +507,7 @@ func unifyReplaceMode(root *unifyRoot, name string, data []byte, result *Result,
 		original.Close()
 		return err
 	}
-	old, err := io.ReadAll(original)
-	original.Close()
-	if err != nil {
-		return err
-	}
+	defer original.Close()
 	backup := name + ".bak"
 	for i := 1; ; i++ {
 		f, err := root.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -531,7 +523,7 @@ func unifyReplaceMode(root *unifyRoot, name string, data []byte, result *Result,
 			_ = root.Remove(backup)
 			return err
 		}
-		_, writeErr := f.Write(old)
+		_, writeErr := io.Copy(f, original)
 		syncErr := f.Sync()
 		closeErr := f.Close()
 		if writeErr != nil || syncErr != nil || closeErr != nil {
@@ -539,6 +531,9 @@ func unifyReplaceMode(root *unifyRoot, name string, data []byte, result *Result,
 			return errors.Join(writeErr, syncErr, closeErr)
 		}
 		break
+	}
+	if err := original.Close(); err != nil {
+		return err
 	}
 	result.BackupsCreated++
 	if err := root.SyncDir("."); err != nil {
@@ -558,7 +553,7 @@ func unifyReplaceMode(root *unifyRoot, name string, data []byte, result *Result,
 		f.Close()
 		return err
 	}
-	_, writeErr := f.Write(data)
+	_, writeErr := io.Copy(f, data)
 	if writeErr == nil && !modTime.IsZero() {
 		writeErr = root.Chtimes(temp, modTime)
 	}
@@ -633,6 +628,15 @@ func unifyCopyMode(root *unifyRoot, name string, data io.Reader, result *Result,
 	root = parent
 	name = filepath.Base(name)
 	existing, err := root.OpenFile(name, os.O_RDONLY, 0)
+	if err != nil && optional {
+		dir, dirErr := root.Subdir(name)
+		if dirErr == nil {
+			dir.Close()
+			result.FilesSkipped++
+			result.Warnings = append(result.Warnings, "skipped existing directory: "+destination)
+			return nil
+		}
+	}
 	if err == nil {
 		existing.Close()
 		result.FilesSkipped++
@@ -668,6 +672,15 @@ func unifyCopyMode(root *unifyRoot, name string, data io.Reader, result *Result,
 	if err := root.Link(temp, name); errors.Is(err, fs.ErrExist) {
 		existing, statErr := root.OpenFile(name, os.O_RDONLY, 0)
 		if statErr != nil {
+			if optional {
+				dir, dirErr := root.Subdir(name)
+				if dirErr == nil {
+					dir.Close()
+					result.FilesSkipped++
+					result.Warnings = append(result.Warnings, "skipped existing directory: "+destination)
+					return nil
+				}
+			}
 			return fmt.Errorf("unsafe destination: %s", name)
 		}
 		existing.Close()

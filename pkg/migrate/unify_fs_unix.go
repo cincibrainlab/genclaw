@@ -115,6 +115,10 @@ func (r *unifyRoot) OpenFile(name string, flags int, perm os.FileMode) (*os.File
 }
 
 func (r *unifyRoot) MkdirAll(path string, perm os.FileMode) error {
+	return r.mkdirAll(path, perm, unix.Fsync)
+}
+
+func (r *unifyRoot) mkdirAll(path string, perm os.FileMode, syncDir func(int) error) error {
 	if path == "" || path == "." {
 		return nil
 	}
@@ -129,6 +133,10 @@ func (r *unifyRoot) MkdirAll(path string, perm os.FileMode) error {
 	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
 		err = unix.Mkdirat(fd, part, uint32(perm.Perm()))
 		if err != nil && !errors.Is(err, unix.EEXIST) {
+			return err
+		}
+		// Sync even existing entries: a previous attempt may have failed here.
+		if err := syncDir(fd); err != nil {
 			return err
 		}
 		next, err := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)

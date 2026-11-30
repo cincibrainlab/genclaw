@@ -3,10 +3,41 @@
 package migrate
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestUnifyMkdirAllSyncsParentsAndRetriesFailure(t *testing.T) {
+	root, err := unifyOpenRoot(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	syncFailure := errors.New("sync failed")
+	calls := 0
+	err = root.mkdirAll("a/b", 0700, func(fd int) error {
+		calls++
+		if calls == 2 {
+			return syncFailure
+		}
+		return unix.Fsync(fd)
+	})
+	if !errors.Is(err, syncFailure) || calls != 2 {
+		t.Fatalf("sync failure not propagated: calls=%d err=%v", calls, err)
+	}
+	calls = 0
+	err = root.mkdirAll("a/b", 0700, func(fd int) error {
+		calls++
+		return unix.Fsync(fd)
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("retry did not sync existing parent entries: calls=%d err=%v", calls, err)
+	}
+}
 
 func TestUnifyDescriptorDoesNotFollowSwappedDirectory(t *testing.T) {
 	base := t.TempDir()

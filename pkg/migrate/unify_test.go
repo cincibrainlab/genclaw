@@ -50,6 +50,115 @@ func TestUnifyOptionalDirectoryConflict(t *testing.T) {
 	}
 }
 
+func TestUnifyOptionalLeafDirectoryConflict(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	for _, dir := range []string{legacy, filepath.Join(state, "item")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{
+		filepath.Join(legacy, "config.json"): "{}",
+		filepath.Join(legacy, "item"):        "source",
+		filepath.Join(state, "item", "keep"): "destination",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Unify(legacy, user, state, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.FilesSkipped == 0 || len(result.Warnings) == 0 {
+		t.Fatalf("missing conflict warning: %+v", result)
+	}
+	if data, err := os.ReadFile(filepath.Join(state, "item", "keep")); err != nil || string(data) != "destination" {
+		t.Fatalf("destination changed: %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "config.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnifyRejectsOptionalLeafSymlink(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	for _, dir := range []string{legacy, state, filepath.Join(base, "outside")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"config.json", "item"} {
+		if err := os.WriteFile(filepath.Join(legacy, name), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(base, "outside"), filepath.Join(state, "item")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := Unify(legacy, user, state, false); err == nil {
+		t.Fatal("destination symlink accepted")
+	}
+}
+
+func TestUnifyLargeAuthReplacementUsesBoundedMemory(t *testing.T) {
+	base := t.TempDir()
+	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
+	for _, dir := range []string{legacy, state} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(legacy, "auth.json"), filepath.Join(state, "auth.json")} {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(48 << 20); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(filepath.Base(filepath.Dir(path))); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(state, "auth.json"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := Unify(legacy, user, state, false); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if used := after.TotalAlloc - before.TotalAlloc; used > 16<<20 {
+		t.Fatalf("auth replacement allocated %d bytes", used)
+	}
+	for name, prefix := range map[string]string{"auth.json": "legacy", "auth.json.bak": "state"} {
+		f, err := os.Open(filepath.Join(state, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := f.Stat()
+		if err != nil || info.Size() != 48<<20 || info.Mode().Perm()&0077 != 0 {
+			t.Fatalf("%s: size or permissions invalid: %v %v", name, info, err)
+		}
+		buf := make([]byte, len(prefix))
+		_, err = io.ReadFull(f, buf)
+		f.Close()
+		if err != nil || string(buf) != prefix {
+			t.Fatalf("%s: content %q: %v", name, buf, err)
+		}
+	}
+}
+
 func TestUnifyLargeFilesUseBoundedMemory(t *testing.T) {
 	base := t.TempDir()
 	legacy, user, state := filepath.Join(base, "legacy"), filepath.Join(base, "user"), filepath.Join(base, "state")
