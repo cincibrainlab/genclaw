@@ -24,6 +24,7 @@ var ErrAlreadyAtCommit = errors.New("addon already at requested commit")
 // filesystem-wide setup.
 type Lifecycle struct {
 	Store       *Store
+	registry    registryStore
 	SciclawHome string
 	SciclawVers string
 	Platform    string
@@ -51,6 +52,11 @@ type Lifecycle struct {
 	// spawning real processes. When nil, a defaultLauncher is used that
 	// wraps NewSidecar + Sidecar.Start.
 	Launcher SidecarLauncher
+}
+
+type registryStore interface {
+	Get(name string) (*RegistryEntry, error)
+	Set(name string, entry *RegistryEntry) error
 }
 
 // SidecarLauncher builds and starts the sidecar for an addon and returns a
@@ -108,6 +114,13 @@ func New(store *Store, sciclawHome, sciclawVers, platform string) *Lifecycle {
 		SciclawVers: sciclawVers,
 		Platform:    platform,
 	}
+}
+
+func (l *Lifecycle) upgradeStore() registryStore {
+	if l.registry != nil {
+		return l.registry
+	}
+	return l.Store
 }
 
 // AddonDir returns the on-disk install directory for an addon name.
@@ -457,7 +470,7 @@ func (l *Lifecycle) Upgrade(ctx context.Context, name string, ref InstallRef) (*
 		return nil, fmt.Errorf("upgrade: %w", err)
 	}
 	defer lock.Release()
-	entry, err := l.Store.Get(name)
+	entry, err := l.upgradeStore().Get(name)
 	if err != nil {
 		return nil, fmt.Errorf("upgrade: reading registry: %w", err)
 	}
@@ -546,7 +559,7 @@ func (l *Lifecycle) Upgrade(ctx context.Context, name string, ref InstallRef) (*
 		}
 	}
 
-	if err := l.Store.Set(name, updated); err != nil {
+	if err := l.upgradeStore().Set(name, updated); err != nil {
 		// H5 fix: if Store.Set fails after the git checkout has already
 		// advanced the working tree, we'd leave the on-disk state at the
 		// new commit but the registry still pointing at the old one. The

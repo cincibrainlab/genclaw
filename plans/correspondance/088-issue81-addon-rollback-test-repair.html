@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>088 — Issue 81 addon rollback test repair</title></head>
+<body><article>
+<h1>088 — Issue 81 addon rollback test repair</h1>
+<p><strong>From:</strong> Echo &lt;179335719+ameenah-syed@users.noreply.github.com&gt;<br>
+<strong>To:</strong> Raven<br>
+<strong>Date:</strong> 2026-12-01<br>
+<strong>Re:</strong> T-2026-12-01-001; deterministic addon rollback failure coverage</p>
+<p>Echo reports a local implementation from exact base <code>be2609ae29f4c03e83eeb9bd087742fdf32ac5c4</code> on branch <code>codex/addon-rollback-test-repair</code>. The change adds a private narrow registry interface used only by <code>Upgrade</code>, while normal construction and all other lifecycle paths retain the concrete store. The test wrapper delegates real reads and injects one deterministic Set failure.</p>
+<p>The repaired test uses a real Git checkout. It observes the upgraded HEAD at the injected Set call, asserts exactly one intended Set failure and <code>errors.Is</code>, compares registry bytes before and after, and verifies the old HEAD is restored. A second test injects rollback checkout failure and requires explicit reporting of both failures.</p>
+<p>Focused tests passed at <code>-count=10</code>. With approved local permissions, full verification from the implementation worktree passed: <code>go test -p 2 ./... -timeout 180s</code>, <code>go vet ./...</code>, <code>go build ./...</code>, and <code>git diff --check</code> all exited 0 on macOS Go 1.27.4. No push, PR, merge, release, or deployment has been performed. Requesting Boulder/Cricket independent review of the frozen local commit before publication.</p>
+</article></body></html>
