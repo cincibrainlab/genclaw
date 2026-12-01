@@ -14,57 +14,84 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
-func TestPreloadTimeoutClearsAfterBackgroundCompletion(t *testing.T) {
+func TestConversationWaitsForExistingHistory(t *testing.T) {
 	dir := t.TempDir()
-	oldRead, oldTimeout := readDir, sessionLoadTimeout
-	release := make(chan struct{})
-	finished := make(chan struct{})
+	file := filepath.Join(dir, "chat.json")
+	if err := os.WriteFile(file, []byte(`{"key":"chat","messages":[{"role":"user","content":"old"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldRead := readDir
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	readDir = func(path string) ([]os.DirEntry, error) {
+		close(entered)
 		<-release
 		defer close(finished)
 		return os.ReadDir(path)
 	}
-	sessionLoadTimeout = time.Millisecond
-	defer func() { readDir, sessionLoadTimeout = oldRead, oldTimeout }()
-	sm := NewSessionManager(dir)
-	if !IsLoadTimedOut(sm.LoadError()) {
-		t.Fatalf("expected timeout: %v", sm.LoadError())
+	defer func() { readDir = oldRead }()
+	done := make(chan error, 1)
+	go func() {
+		sm := NewSessionManager(dir)
+		sm.AddMessage("chat", "user", "new")
+		done <- sm.Save("chat")
+	}()
+	<-entered
+	select {
+	case err := <-done:
+		close(release)
+		<-finished
+		t.Fatalf("conversation saved before history loaded: %v", err)
+	case <-time.After(900 * time.Millisecond):
 	}
 	close(release)
 	<-finished
-	deadline := time.Now().Add(time.Second)
-	for IsLoadTimedOut(sm.LoadError()) && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
-	if err := sm.LoadError(); err != nil {
-		t.Fatalf("completed preload remains failed: %v", err)
+	data, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(data), `"old"`) || !strings.Contains(string(data), `"new"`) {
+		t.Fatalf("history not preserved: %s %v", data, err)
 	}
 }
 
-func TestPreloadTimeoutReportsLateFailure(t *testing.T) {
+func TestLoadFailureRejectsSessionMutationAndSave(t *testing.T) {
 	dir := t.TempDir()
-	oldRead, oldTimeout := readDir, sessionLoadTimeout
-	release := make(chan struct{})
-	finished := make(chan struct{})
-	readDir = func(string) ([]os.DirEntry, error) {
-		<-release
-		defer close(finished)
-		return nil, os.ErrPermission
+	file := filepath.Join(dir, "chat.json")
+	original := []byte(`{"key":"chat","messages":[{"role":"user","content":"old"}]}`)
+	if err := os.WriteFile(file, original, 0600); err != nil {
+		t.Fatal(err)
 	}
-	sessionLoadTimeout = time.Millisecond
-	defer func() { readDir, sessionLoadTimeout = oldRead, oldTimeout }()
+	old := readFile
+	readFile = func(string) ([]byte, error) { return nil, os.ErrPermission }
+	defer func() { readFile = old }()
 	sm := NewSessionManager(dir)
-	if !IsLoadTimedOut(sm.LoadError()) {
-		t.Fatal("expected timeout")
-	}
-	close(release)
-	<-finished
-	deadline := time.Now().Add(time.Second)
-	for IsLoadTimedOut(sm.LoadError()) && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
 	if !errors.Is(sm.LoadError(), os.ErrPermission) {
-		t.Fatalf("late error lost: %v", sm.LoadError())
+		t.Fatalf("missing load error: %v", sm.LoadError())
+	}
+	sm.AddMessage("chat", "user", "new")
+	if got := sm.GetOrCreate("chat"); got != nil {
+		t.Fatalf("accepted session after failed preload: %#v", got)
+	}
+	if err := sm.Save("chat"); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("save error: %v", err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || string(data) != string(original) {
+		t.Fatalf("original changed: %s %v", data, err)
+	}
+}
+
+func TestLegacySessionDisappearingDuringPreloadIsFailure(t *testing.T) {
+	primary, legacy := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacy, "chat.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := readFile
+	readFile = func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	defer func() { readFile = old }()
+	sm := NewSessionManager(primary, legacy)
+	if !errors.Is(sm.LoadError(), os.ErrNotExist) {
+		t.Fatalf("missing disappearing file error: %v", sm.LoadError())
 	}
 }
 
@@ -380,42 +407,6 @@ func TestSessionManagerPreloadFastPath(t *testing.T) {
 	if len(artifacts) != 1 || artifacts[0].Path != artifactPath {
 		t.Fatalf("unexpected preloaded artifacts: %#v", artifacts)
 	}
-}
-
-func TestSessionManagerPreloadTimeoutDoesNotBlockConstructor(t *testing.T) {
-	dir := t.TempDir()
-
-	prevTimeout := sessionLoadTimeout
-	prevReadDir := readDir
-	prevReadFile := readFile
-	defer func() {
-		sessionLoadTimeout = prevTimeout
-		readDir = prevReadDir
-		readFile = prevReadFile
-	}()
-
-	sessionLoadTimeout = 20 * time.Millisecond
-	release := make(chan struct{})
-	readDir = func(string) ([]os.DirEntry, error) {
-		<-release
-		return nil, nil
-	}
-
-	start := time.Now()
-	sm := NewSessionManager(dir)
-	elapsed := time.Since(start)
-	if elapsed > 120*time.Millisecond {
-		t.Fatalf("constructor blocked too long: %v", elapsed)
-	}
-	if err := sm.LoadError(); err == nil {
-		t.Fatalf("expected preload timeout error to be recorded")
-	} else if !IsLoadTimedOut(err) {
-		t.Fatalf("expected recorded preload error to be classified as timeout, got %v", err)
-	}
-
-	// Let background preload goroutine finish before restoring globals.
-	close(release)
-	time.Sleep(5 * time.Millisecond)
 }
 
 func TestSessionManagerRegisterArtifactsDedupsAndBuildsContext(t *testing.T) {

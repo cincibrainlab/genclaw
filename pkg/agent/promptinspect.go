@@ -134,9 +134,6 @@ func InspectPrompt(cfg *config.Config, opts PromptInspectOptions) (*PromptInspec
 	sess, ok := sm.Snapshot(sessionKey)
 	if !ok {
 		if loadErr := sm.LoadError(); loadErr != nil {
-			if session.IsLoadTimedOut(loadErr) {
-				return nil, fmt.Errorf("session %q exists on disk but session preload timed out; retry this command or inspect %s directly", sessionKey, sessionPath)
-			}
 			return nil, fmt.Errorf("session %q could not be loaded from disk: %w", sessionKey, loadErr)
 		}
 		return nil, fmt.Errorf("session %q exists on disk but was not loaded into memory; check session JSON validity at %s", sessionKey, sessionPath)

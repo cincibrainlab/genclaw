@@ -39,18 +39,14 @@ type SessionManager struct {
 	files    map[string]string
 	mu       sync.RWMutex
 	// ponytail: serialize saves per manager; use per-key locks if throughput requires it.
-	saveMu      sync.Mutex
-	storage     string
-	loadErr     error
-	storageErr  error
-	preloadDone <-chan error
+	saveMu     sync.Mutex
+	storage    string
+	loadErr    error
+	storageErr error
 }
 
 var (
-	// Keep gateway startup/routing responsive even if cloud-backed folders stall.
-	sessionLoadTimeout  = 750 * time.Millisecond
 	sessionSaveWarnTime = 750 * time.Millisecond
-	errSessionLoadTimed = errors.New("session load timed out")
 	readDir             = os.ReadDir
 	readFile            = os.ReadFile
 	linkSessionFile     = os.Link
@@ -115,7 +111,16 @@ func NewSessionManager(storage string, legacy ...string) *SessionManager {
 			sm.loadErr = err
 			return sm
 		}
-		if err := sm.loadSessionsWithTimeout(sessionLoadTimeout, legacy...); err != nil {
+		err := sm.loadSessions()
+		if err == nil {
+			for _, dir := range legacy {
+				if err = sm.loadSessionsFrom(dir, true); err != nil && !os.IsNotExist(err) {
+					break
+				}
+				err = nil
+			}
+		}
+		if err != nil {
 			sm.loadErr = err
 			logger.WarnCF("session", "Session preload skipped", map[string]interface{}{
 				"storage": storage,
@@ -129,6 +134,9 @@ func NewSessionManager(storage string, legacy ...string) *SessionManager {
 func (sm *SessionManager) GetOrCreate(key string) *Session {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return nil
+	}
 
 	session, ok := sm.sessions[key]
 	if ok {
@@ -158,6 +166,9 @@ func (sm *SessionManager) AddMessage(sessionKey, role, content string) {
 func (sm *SessionManager) AddFullMessage(sessionKey string, msg providers.Message) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return
+	}
 
 	session, ok := sm.sessions[sessionKey]
 	if !ok {
@@ -224,22 +235,9 @@ func IsCompactedToolMessageContent(content string) bool {
 // LoadError reports any preload failure encountered while warming the session
 // cache from disk.
 func (sm *SessionManager) LoadError() error {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-	if sm.preloadDone != nil {
-		select {
-		case err := <-sm.preloadDone:
-			sm.loadErr = err
-			sm.preloadDone = nil
-		default:
-		}
-	}
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
 	return sm.loadErr
-}
-
-// IsLoadTimedOut reports whether a session preload failure timed out.
-func IsLoadTimedOut(err error) bool {
-	return errors.Is(err, errSessionLoadTimed)
 }
 
 func (sm *SessionManager) RegisterArtifacts(sessionKey string, artifacts ...Artifact) {
@@ -249,6 +247,9 @@ func (sm *SessionManager) RegisterArtifacts(sessionKey string, artifacts ...Arti
 
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return
+	}
 
 	session, ok := sm.sessions[sessionKey]
 	if !ok {
@@ -441,6 +442,9 @@ func (sm *SessionManager) Snapshot(key string) (Session, bool) {
 func (sm *SessionManager) ReplaceHistory(sessionKey string, history []providers.Message) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return
+	}
 
 	stored, ok := sm.sessions[sessionKey]
 	if !ok || stored == nil {
@@ -474,6 +478,9 @@ func (sm *SessionManager) GetSummary(key string) string {
 func (sm *SessionManager) SetSummary(key string, summary string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return
+	}
 
 	session, ok := sm.sessions[key]
 	if ok {
@@ -485,6 +492,9 @@ func (sm *SessionManager) SetSummary(key string, summary string) {
 func (sm *SessionManager) TruncateHistory(key string, keepLast int) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return
+	}
 
 	session, ok := sm.sessions[key]
 	if !ok {
@@ -506,6 +516,9 @@ func (sm *SessionManager) TruncateHistory(key string, keepLast int) {
 }
 
 func (sm *SessionManager) Save(key string) error {
+	if err := sm.LoadError(); err != nil {
+		return err
+	}
 	if sm.storage == "" {
 		return nil
 	}
@@ -744,12 +757,12 @@ func (sm *SessionManager) loadSessionsFrom(storage string, onlyMissing bool) err
 		sessionPath := filepath.Join(storage, file.Name())
 		data, err := readFile(sessionPath)
 		if err != nil {
-			continue
+			return fmt.Errorf("read session %s: %w", sessionPath, err)
 		}
 
 		var session Session
 		if err := json.Unmarshal(data, &session); err != nil {
-			continue
+			return fmt.Errorf("parse session %s: %w", sessionPath, err)
 		}
 
 		isRegular := file.Type().IsRegular()
@@ -772,36 +785,6 @@ func (sm *SessionManager) loadSessionsFrom(storage string, onlyMissing bool) err
 	sm.mu.Unlock()
 
 	return nil
-}
-
-func (sm *SessionManager) loadSessionsWithTimeout(timeout time.Duration, legacy ...string) error {
-	load := func() error {
-		if err := sm.loadSessions(); err != nil {
-			return err
-		}
-		for _, dir := range legacy {
-			if err := sm.loadSessionsFrom(dir, true); err != nil && !os.IsNotExist(err) {
-				return err
-			}
-		}
-		return nil
-	}
-	if timeout <= 0 {
-		return load()
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		done <- load()
-	}()
-
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(timeout):
-		sm.preloadDone = done
-		return errSessionLoadTimed
-	}
 }
 
 func formatArtifactLines(artifacts []Artifact, workspace string, limit int) []string {
