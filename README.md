@@ -395,7 +395,7 @@ docker compose run --rm sciclaw-agent -m "Hello"    # one-shot
 
 The image configures `/root/sciclaw` and `/root/.sciclaw` to match the persistent Compose volumes. Set `SCICLAW_CONFIG_PATH` to select a different host config file, including with the MCP overlay.
 To run a legacy PicoClaw config in Compose, set `SCICLAW_CONTAINER_STATE_ROOT=/root/.picoclaw` and `SCICLAW_CONTAINER_WORKSPACE=/root/.picoclaw/workspace` as well as `SCICLAW_CONFIG_PATH` to the legacy config. This mounts the existing Compose state and workspace volumes at the legacy paths; it does not import host PicoClaw data. Back up and explicitly arrange the volume contents first.
-The `sciclaw docker gateway` command instead bind-mounts the selected host roots and configured absolute workspace; in PicoClaw mode it mounts the legacy root at `/root/.picoclaw`. The container runtime must be able to access the configured workspace path.
+The `sciclaw docker gateway` command instead bind-mounts the selected host roots and configured default, shared, and routed workspaces. Home-relative paths bind from the host home to the corresponding `/root` path in the container; absolute paths retain their location. In PicoClaw mode the legacy root is mounted at `/root/.picoclaw`. The container runtime must be able to access each host workspace path.
 
 The Docker image is a full runtime and includes:
 `python3`, `uv`, `ripgrep`, `imagemagick`, `pandoc`, `quarto`, `docx-review`, `xlsx-review`, `pptx-review`, `pubmed-cli`, and `irl`.

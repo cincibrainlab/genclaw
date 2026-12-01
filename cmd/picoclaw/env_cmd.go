@@ -108,7 +108,11 @@ func dockerCmd() {
 			return
 		}
 
-		dockerArgs := dockerGatewayArgs(image, userHome, stateHome, configuredWorkspaces(cfg)...)
+		workspaces := []string{cfg.Agents.Defaults.Workspace, cfg.Agents.Defaults.SharedWorkspace}
+		for _, mapping := range cfg.Routing.Mappings {
+			workspaces = append(workspaces, strings.TrimSpace(mapping.Workspace))
+		}
+		dockerArgs := dockerGatewayArgs(image, userHome, stateHome, workspaces...)
 		runAndExit("docker", dockerArgs...)
 	default:
 		// passthrough mode: `sciclaw docker <docker-args...>`
@@ -130,10 +134,17 @@ func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) 
 		args = append(args, "-v", userHome+":"+userHome)
 	}
 	seen := map[string]bool{}
+	home, _ := os.UserHomeDir()
 	for _, workspace := range workspaces {
-		if filepath.IsAbs(workspace) && !seen[workspace] {
-			args = append(args, "-v", workspace+":"+workspace)
-			seen[workspace] = true
+		source := expandHomePath(workspace, home)
+		target := workspace
+		if workspace == "~" || strings.HasPrefix(workspace, "~/") {
+			target = expandHomePath(workspace, "/root")
+		}
+		mount := source + ":" + target
+		if filepath.IsAbs(source) && filepath.IsAbs(target) && !seen[mount] {
+			args = append(args, "-v", mount)
+			seen[mount] = true
 		}
 	}
 	return append(args, "-p", "8080:8080", image, "gateway")

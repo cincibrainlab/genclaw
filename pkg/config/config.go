@@ -113,6 +113,11 @@ type RoutingMapping struct {
 	LocalPreset    string              `json:"local_preset,omitempty"`
 }
 
+// WorkspacePath resolves a home-relative routing workspace for this process.
+func (m RoutingMapping) WorkspacePath() string {
+	return expandHome(strings.TrimSpace(m.Workspace))
+}
+
 func (m RoutingMapping) MentionRequired() bool {
 	if m.RequireMention == nil {
 		return true
@@ -743,10 +748,14 @@ func ValidateRoutingConfig(r RoutingConfig) error {
 		}
 		seen[key] = struct{}{}
 
-		workspace := strings.TrimSpace(m.Workspace)
-		if workspace == "" {
+		rawWorkspace := strings.TrimSpace(m.Workspace)
+		if rawWorkspace == "" {
 			return fmt.Errorf("routing.mappings[%d].workspace is required", i)
 		}
+		if strings.HasPrefix(rawWorkspace, "~") && rawWorkspace != "~" && !strings.HasPrefix(rawWorkspace, "~/") {
+			return fmt.Errorf("routing.mappings[%d].workspace must be an absolute or home-relative path", i)
+		}
+		workspace := m.WorkspacePath()
 		if !filepath.IsAbs(workspace) {
 			return fmt.Errorf("routing.mappings[%d].workspace must be an absolute path", i)
 		}

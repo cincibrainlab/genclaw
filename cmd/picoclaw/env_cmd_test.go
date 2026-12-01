@@ -65,6 +65,36 @@ func TestDockerGatewayMountsConfiguredExternalWorkspace(t *testing.T) {
 	}
 }
 
+func TestDockerGatewayCommandMapsHomeRelativeWorkspaces(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	for _, name := range []string{"default-research", "shared-research", "routed-research", "bin", "state"} {
+		if err := os.MkdirAll(filepath.Join(home, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", filepath.Join(home, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(home, "bin", "docker"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"agents":{"defaults":{"workspace":"~/default-research","shared_workspace":"~/shared-research"}},"routing":{"mappings":[{"channel":"discord","chat_id":"one","workspace":"~/routed-research","allowed_senders":["user"]}]}}`
+	if err := os.WriteFile(filepath.Join(home, "state", "config.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runUnifyCommand(t, home, "docker", "gateway", "image")
+	if err != nil {
+		t.Fatalf("docker command: %v %s", err, out)
+	}
+	for _, name := range []string{"default-research", "shared-research", "routed-research"} {
+		want := filepath.Join(home, name) + ":/root/" + name
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+}
+
 func TestDockerGatewayGeneratedLegacyCommandContainer(t *testing.T) {
 	if os.Getenv("SCICLAW_DOCKER_INTEGRATION") != "1" {
 		t.Skip("set SCICLAW_DOCKER_INTEGRATION=1")
@@ -83,8 +113,10 @@ func TestDockerGatewayGeneratedLegacyCommandContainer(t *testing.T) {
 	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
 	legacy := filepath.Join(home, ".picoclaw")
 	external := filepath.Join(home, "external")
-	if err := os.MkdirAll(filepath.Join(external, "sessions"), 0700); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{filepath.Join(external, "sessions"), filepath.Join(home, "shared"), filepath.Join(home, "routed")} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.MkdirAll(legacy, 0700); err != nil {
 		t.Fatal(err)
@@ -92,7 +124,10 @@ func TestDockerGatewayGeneratedLegacyCommandContainer(t *testing.T) {
 	if err := os.MkdirAll(visible, 0700); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(map[string]any{"agents": map[string]any{"defaults": map[string]any{"workspace": external}}})
+	raw, err := json.Marshal(map[string]any{
+		"agents":  map[string]any{"defaults": map[string]any{"workspace": "~/external", "shared_workspace": "~/shared"}},
+		"routing": map[string]any{"mappings": []any{map[string]any{"channel": "discord", "chat_id": "one", "workspace": "~/routed", "allowed_senders": []string{"user"}}}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +147,7 @@ func TestDockerGatewayGeneratedLegacyCommandContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generated := dockerGatewayArgs("alpine:latest", visible, legacy, cfg.WorkspacePath())
+	generated := dockerGatewayArgs("alpine:latest", visible, legacy, cfg.Agents.Defaults.Workspace, cfg.Agents.Defaults.SharedWorkspace, cfg.Routing.Mappings[0].Workspace)
 	args := []string{}
 	for i := 0; i < len(generated); i++ {
 		switch generated[i] {

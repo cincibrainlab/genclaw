@@ -106,6 +106,7 @@ func NewResolver(cfg *config.Config) (*Resolver, error) {
 		r.unmappedBehavior = config.RoutingUnmappedBehaviorMentionOnly
 	}
 	for _, m := range cfg.Routing.Mappings {
+		m.Workspace = m.WorkspacePath()
 		r.mappings[mappingKey(m.Channel, m.ChatID)] = m
 	}
 	return r, nil
