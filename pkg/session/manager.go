@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -51,6 +52,23 @@ var (
 	readDir             = os.ReadDir
 	readFile            = os.ReadFile
 	linkSessionFile     = os.Link
+	syncSessionDir      = func(path string) error {
+		// Windows cannot flush a directory using Go's read-only directory handle.
+		// File data is synced, but rename durability across a crash is not guaranteed.
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		dir, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		err = dir.Sync()
+		closeErr := dir.Close()
+		if err != nil {
+			return err
+		}
+		return closeErr
+	}
 )
 
 const (
@@ -622,7 +640,7 @@ func (sm *SessionManager) Save(key string) error {
 		base := strings.TrimSuffix(filepath.Base(tmpPath), ".tmp")
 		for i := 0; ; i++ {
 			err = linkSessionFile(tmpPath, sessionPath)
-			if errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EPERM) {
+			if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EPERM) {
 				// Without hard links, atomically rename into an unoccupied name.
 				// This assumes no other process creates session files concurrently.
 				_, statErr := os.Lstat(sessionPath)
@@ -654,21 +672,12 @@ func (sm *SessionManager) Save(key string) error {
 		}
 		return err
 	}
-	dir, err := os.Open(sm.storage)
-	if err != nil {
-		return err
-	}
-	err = dir.Sync()
-	closeErr := dir.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
 	sm.mu.Lock()
 	sm.files[key] = filepath.Base(sessionPath)
 	sm.mu.Unlock()
+	if err := syncSessionDir(sm.storage); err != nil {
+		return err
+	}
 	if strings.HasPrefix(key, "discord:") {
 		elapsed := time.Since(saveStartedAt)
 		fields := map[string]interface{}{

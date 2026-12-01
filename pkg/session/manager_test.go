@@ -2,6 +2,8 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +37,52 @@ func TestSaveWithoutHardLinks(t *testing.T) {
 	}
 }
 
+func TestSaveWithoutHardLinksUnsupportedError(t *testing.T) {
+	old := linkSessionFile
+	linkSessionFile = func(string, string) error { return fmt.Errorf("link: %w", errors.ErrUnsupported) }
+	defer func() { linkSessionFile = old }()
+	dir := t.TempDir()
+	sm := NewSessionManager(dir)
+	sm.AddMessage("chat", "user", "saved")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	if history := NewSessionManager(dir).GetHistory("chat"); len(history) != 1 || history[0].Content != "saved" {
+		t.Fatalf("history: %+v", history)
+	}
+}
+
+func TestSaveRetryAfterDirectorySyncFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "chat.json"), []byte(`{"key":"other","messages":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(dir)
+	sm.AddMessage("chat", "user", "first")
+	old := syncSessionDir
+	syncSessionDir = func(string) error { return errors.New("sync failure") }
+	err := sm.Save("chat")
+	syncSessionDir = old
+	if err == nil {
+		t.Fatal("expected sync error")
+	}
+	sm.AddMessage("chat", "assistant", "second")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected collision and one session file, got %v", entries)
+	}
+	history := NewSessionManager(dir).GetHistory("chat")
+	if len(history) != 2 || history[1].Content != "second" {
+		t.Fatalf("reloaded history: %+v", history)
+	}
+}
+
 func TestPrimarySymlinkPrecedesLegacyRegular(t *testing.T) {
 	primary, legacy, external := t.TempDir(), t.TempDir(), t.TempDir()
 	target := filepath.Join(external, "history")
@@ -42,7 +90,7 @@ func TestPrimarySymlinkPrecedesLegacyRegular(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, filepath.Join(primary, "z.json")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlink unavailable: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(legacy, "chat.json"), []byte(`{"key":"chat","messages":[{"role":"user","content":"legacy"}]}`), 0600); err != nil {
 		t.Fatal(err)
@@ -61,7 +109,7 @@ func TestSymlinkHistorySurvivesSaveReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, filepath.Join(dir, "z.json")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlink unavailable: %v", err)
 	}
 	sm := NewSessionManager(dir)
 	if history := sm.GetHistory("chat"); len(history) != 1 || history[0].Content != "old" {
