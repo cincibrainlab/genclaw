@@ -542,9 +542,17 @@ func openAIFamilyModel(model string) bool {
 		strings.HasPrefix(lower, "openai/")
 }
 
-func (al *AgentLoop) Run(ctx context.Context) error {
+// InitializationError reports a session preload failure before dispatch starts.
+func (al *AgentLoop) InitializationError() error {
 	if err := al.sessions.LoadError(); err != nil {
 		return fmt.Errorf("session initialization: %w", err)
+	}
+	return nil
+}
+
+func (al *AgentLoop) Run(ctx context.Context) error {
+	if err := al.InitializationError(); err != nil {
+		return err
 	}
 	al.running.Store(true)
 

@@ -170,6 +170,9 @@ func main() {
 	}
 
 	command := os.Args[1]
+	if command == "agent" || command == "gateway" || command == "archive" || command == "web" {
+		warnSessionStorageSecurity(os.Stderr)
+	}
 	if command != "migrate" {
 		_, genErr := os.Lstat(paths.ConfigPath())
 		legacy, err := legacyUnifyRoot()
@@ -283,6 +286,10 @@ func main() {
 		printHelp()
 		os.Exit(1)
 	}
+}
+
+func warnSessionStorageSecurity(w io.Writer) {
+	fmt.Fprintln(w, "Warning: session directory mode checks do not verify writable ancestors, ACLs, or concurrent replacement; use a trusted filesystem and restrict access to its parent directories.")
 }
 
 func isCommandHelp(command string, args []string) bool {
@@ -1684,6 +1691,11 @@ func gatewayCmd() {
 
 	msgBus := bus.NewMessageBus()
 	agentLoop := agent.NewAgentLoop(cfg, msgBus, provider)
+	if err := agentLoop.InitializationError(); err != nil {
+		agentLoop.Stop()
+		fmt.Fprintf(os.Stderr, "Gateway initialization failed: %v\n", err)
+		os.Exit(1)
+	}
 
 	// Initialize the addon hook dispatcher before any emission site can fire.
 	//
@@ -1911,6 +1923,10 @@ func gatewayCmd() {
 		al := agent.NewAgentLoopWithOptions(cloned, msgBus, loopProvider, agent.LoopOptions{
 			ToolProfile: agent.ToolProfileSideLane,
 		})
+		if err := al.InitializationError(); err != nil {
+			al.Stop()
+			return nil, err
+		}
 		attachChannelHistoryCallback(al, channelHistoryCB)
 		return al, nil
 	}

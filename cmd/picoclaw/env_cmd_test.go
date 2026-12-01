@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,8 +12,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/paths"
 )
+
+func TestSessionSecurityWarningStatesUnverifiedRisks(t *testing.T) {
+	var output bytes.Buffer
+	warnSessionStorageSecurity(&output)
+	for _, word := range []string{"ancestors", "ACL"} {
+		if !strings.Contains(output.String(), word) {
+			t.Fatalf("missing %s warning: %s", word, output.String())
+		}
+	}
+}
 
 func TestGatewayWaitPropagatesAgentFailure(t *testing.T) {
 	signals := make(chan os.Signal)
@@ -32,10 +45,22 @@ func TestDockerGatewayLegacyMountsActualWorkspace(t *testing.T) {
 	paths.SetLegacyRuntime(true)
 	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
 	legacy := filepath.Join(home, ".picoclaw")
-	args := dockerGatewayArgs("image", paths.UserHome(), paths.StateHome())
+	args := dockerGatewayArgs("image", paths.UserHome(), paths.StateHome(), paths.DefaultWorkspace())
 	for _, mount := range []string{legacy + ":/root/.picoclaw", visible + ":/root/sciclaw"} {
 		if !slices.Contains(args, mount) {
 			t.Errorf("missing mount %s: %v", mount, args)
+		}
+	}
+}
+
+func TestDockerGatewayMountsConfiguredExternalWorkspace(t *testing.T) {
+	home := t.TempDir()
+	workspace := filepath.Join(home, "external")
+	shared := filepath.Join(home, "shared")
+	args := dockerGatewayArgs("image", filepath.Join(home, "visible"), filepath.Join(home, "state"), workspace, shared)
+	for _, path := range []string{workspace, shared} {
+		if !slices.Contains(args, path+":"+path) {
+			t.Fatalf("external workspace %s not mounted: %v", path, args)
 		}
 	}
 }
@@ -57,16 +82,24 @@ func TestDockerGatewayGeneratedLegacyCommandContainer(t *testing.T) {
 	paths.SetLegacyRuntime(true)
 	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
 	legacy := filepath.Join(home, ".picoclaw")
-	if err := os.MkdirAll(filepath.Join(legacy, "workspace", "sessions"), 0700); err != nil {
+	external := filepath.Join(home, "external")
+	if err := os.MkdirAll(filepath.Join(external, "sessions"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(legacy, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(visible, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte("{}"), 0600); err != nil {
+	raw, err := json.Marshal(map[string]any{"agents": map[string]any{"defaults": map[string]any{"workspace": external}}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(legacy, "workspace", "sessions", "chat.json"), []byte(`{"key":"discord:chat","messages":[{"role":"user","content":"legacy"}]}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(external, "sessions", "chat.json"), []byte(`{"key":"discord:chat","messages":[{"role":"user","content":"legacy"}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(t.TempDir(), "sciclaw")
@@ -75,7 +108,11 @@ func TestDockerGatewayGeneratedLegacyCommandContainer(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
-	generated := dockerGatewayArgs("alpine:latest", visible, legacy)
+	cfg, err := config.LoadConfig(paths.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	generated := dockerGatewayArgs("alpine:latest", visible, legacy, cfg.WorkspacePath())
 	args := []string{}
 	for i := 0; i < len(generated); i++ {
 		switch generated[i] {
@@ -109,7 +146,7 @@ func TestTuiCmdRunsLocalAppTUI(t *testing.T) {
 }
 
 func TestDockerGatewayArgsMountSeparateRoots(t *testing.T) {
-	args := dockerGatewayArgs("example/sciclaw:test", "/host/sciclaw", "/host/.sciclaw")
+	args := dockerGatewayArgs("example/sciclaw:test", "/host/sciclaw", "/host/.sciclaw", "/host/sciclaw/workspaces/default")
 	for _, mount := range []string{
 		"/host/sciclaw:/root/sciclaw",
 		"/host/sciclaw:/host/sciclaw",

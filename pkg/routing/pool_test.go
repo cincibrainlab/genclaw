@@ -2,12 +2,44 @@ package routing
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/paths"
 )
+
+func TestRealAgentPoolReportsSessionInitializationFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Model = "gpt-4o"
+	cfg.Providers.OpenAI.APIKey = "test"
+	workspace := filepath.Join(home, "external")
+	dir := paths.WorkspaceStateDir(workspace)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sessions"), []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pool := NewAgentLoopPool(cfg, bus.NewMessageBus())
+	defer pool.Close()
+	target := LoopTarget{Workspace: workspace}
+	if _, err := pool.ResolveJobHandler(target); err == nil || !strings.Contains(err.Error(), "session initialization") {
+		t.Fatalf("route failed silently: %v", err)
+	}
+	if _, err := pool.ResolveSideLaneJobHandler(target); err == nil || !strings.Contains(err.Error(), "session initialization") {
+		t.Fatalf("side lane failed silently: %v", err)
+	}
+}
 
 type fakeHandler struct {
 	received chan bus.InboundMessage

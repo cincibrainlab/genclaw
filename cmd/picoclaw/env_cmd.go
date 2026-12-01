@@ -97,13 +97,18 @@ func dockerCmd() {
 		}
 		userHome := paths.UserHome()
 		stateHome := paths.StateHome()
+		cfg, err := loadConfig()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
+			os.Exit(1)
+		}
 		_ = os.MkdirAll(paths.DefaultWorkspace(), 0755)
 		if err := paths.EnsureStateLayout(); err != nil {
 			fmt.Printf("Error preparing machine state: %v\n", err)
 			return
 		}
 
-		dockerArgs := dockerGatewayArgs(image, userHome, stateHome)
+		dockerArgs := dockerGatewayArgs(image, userHome, stateHome, configuredWorkspaces(cfg)...)
 		runAndExit("docker", dockerArgs...)
 	default:
 		// passthrough mode: `sciclaw docker <docker-args...>`
@@ -111,7 +116,7 @@ func dockerCmd() {
 	}
 }
 
-func dockerGatewayArgs(image, userHome, stateHome string) []string {
+func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) []string {
 	stateTarget := "/root/.sciclaw"
 	if paths.LegacyRuntime() {
 		stateTarget = "/root/.picoclaw"
@@ -123,6 +128,13 @@ func dockerGatewayArgs(image, userHome, stateHome string) []string {
 	}
 	if userHome != "/root/sciclaw" {
 		args = append(args, "-v", userHome+":"+userHome)
+	}
+	seen := map[string]bool{}
+	for _, workspace := range workspaces {
+		if filepath.IsAbs(workspace) && !seen[workspace] {
+			args = append(args, "-v", workspace+":"+workspace)
+			seen[workspace] = true
+		}
 	}
 	return append(args, "-p", "8080:8080", image, "gateway")
 }

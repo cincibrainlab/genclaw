@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -9,12 +10,48 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/auth"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/paths"
 	"github.com/sipeed/picoclaw/pkg/session"
 )
+
+func TestGatewayReportsSessionInitializationInEveryMode(t *testing.T) {
+	for _, mode := range []string{"default", "jobs", "routed"} {
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+			t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+			cfg := config.DefaultConfig()
+			cfg.Agents.Defaults.Model = "gpt-4o"
+			cfg.Providers.OpenAI.APIKey = "test-key"
+			cfg.Jobs.Enabled = mode == "jobs"
+			cfg.Jobs.DiscordAsyncDefault = mode == "jobs"
+			cfg.Routing.Enabled = mode == "routed"
+			if err := config.SaveConfig(paths.ConfigPath(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			dir := paths.WorkspaceStateDir(cfg.WorkspacePath())
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "sessions"), []byte("not a directory"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestUnifyCommandHelper$")
+			cmd.Env = append(os.Environ(), "TEST_UNIFY_COMMAND=1", "TEST_UNIFY_STATE="+filepath.Join(home, "state"), `TEST_UNIFY_ARGS=["gateway"]`)
+			out, err := cmd.CombinedOutput()
+			if ctx.Err() != nil || err == nil || !strings.Contains(string(out), "Gateway initialization failed") {
+				t.Fatalf("gateway %s did not fail promptly: %v %s", mode, err, out)
+			}
+		})
+	}
+}
 
 func TestLegacyRuntimeSelectionHelper(t *testing.T) {
 	if os.Getenv("TEST_LEGACY_SELECTION") != "1" {

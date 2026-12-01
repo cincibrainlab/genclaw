@@ -146,6 +146,26 @@ func TestSessionInitializationFailureStopsAgentTurn(t *testing.T) {
 	}
 }
 
+func TestSessionInitializationErrorExposedBeforeDispatch(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "user"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = filepath.Join(home, "workspace")
+	dir := paths.WorkspaceStateDir(cfg.WorkspacePath())
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sessions"), []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
+	defer al.Stop()
+	if err := al.InitializationError(); err == nil {
+		t.Fatal("session initialization failure was hidden")
+	}
+}
+
 type diagnosticMockProvider struct {
 	response    string
 	diagnostics *providers.ResponseDiagnostics

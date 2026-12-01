@@ -83,6 +83,10 @@ func NewAgentLoopPool(cfg *config.Config, msgBus *bus.MessageBus, setup ...LoopS
 				return nil, fmt.Errorf("creating provider for route target: %w", err)
 			}
 			al := agent.NewAgentLoop(cloned, msgBus, loopProvider)
+			if err := al.InitializationError(); err != nil {
+				al.Stop()
+				return nil, err
+			}
 			for _, fn := range setup {
 				fn(al)
 			}
@@ -100,6 +104,10 @@ func NewAgentLoopPool(cfg *config.Config, msgBus *bus.MessageBus, setup ...LoopS
 			al := agent.NewAgentLoopWithOptions(cloned, msgBus, loopProvider, agent.LoopOptions{
 				ToolProfile: agent.ToolProfileSideLane,
 			})
+			if err := al.InitializationError(); err != nil {
+				al.Stop()
+				return nil, err
+			}
 			for _, fn := range setup {
 				fn(al)
 			}

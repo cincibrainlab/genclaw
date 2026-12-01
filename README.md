@@ -378,6 +378,7 @@ Startup never migrates data. An existing GenClaw config takes precedence; otherw
 
 While PicoClaw is selected, its config, auth, default workspace, and workspace state remain in the PicoClaw layout even when root overrides are set. Overrides choose the GenClaw roots for config precedence and manual migration; `SCICLAW_HOME` also controls visible resources such as global skills. New session files are private; existing shared directories and historical file permissions are left unchanged, so review those permissions if they contain sensitive history.
 Session storage refuses directories writable by group or other users, because other users could replace private session files. Restrict the directory's write permissions before starting.
+This mode-bit check does not verify writable ancestor directories, ACLs, or concurrent path replacement. It is not a complete security boundary: use a trusted filesystem and restrict access to session directories and their ancestors.
 
 Stop legacy writers and run `sciclaw migrate --unify` to copy PicoClaw data, or add `--dry-run` to validate the source without writing. The dry run does not inspect destination conflicts. Source files are retained; static symlinks are rejected and active concurrent local tampering is outside the threat model. Existing ordinary destination files are preserved and conflicts reported; config path rewrites are backed up, and newer legacy credentials replace older destination credentials only after a backup. If migration fails, fix the reported files or restore the indicated backup and retry.
 
@@ -394,7 +395,7 @@ docker compose run --rm sciclaw-agent -m "Hello"    # one-shot
 
 The image configures `/root/sciclaw` and `/root/.sciclaw` to match the persistent Compose volumes. Set `SCICLAW_CONFIG_PATH` to select a different host config file, including with the MCP overlay.
 To run a legacy PicoClaw config in Compose, set `SCICLAW_CONTAINER_STATE_ROOT=/root/.picoclaw` and `SCICLAW_CONTAINER_WORKSPACE=/root/.picoclaw/workspace` as well as `SCICLAW_CONFIG_PATH` to the legacy config. This mounts the existing Compose state and workspace volumes at the legacy paths; it does not import host PicoClaw data. Back up and explicitly arrange the volume contents first.
-The `sciclaw docker gateway` command instead bind-mounts the selected host roots; in PicoClaw mode it mounts the legacy root at `/root/.picoclaw`.
+The `sciclaw docker gateway` command instead bind-mounts the selected host roots and configured absolute workspace; in PicoClaw mode it mounts the legacy root at `/root/.picoclaw`. The container runtime must be able to access the configured workspace path.
 
 The Docker image is a full runtime and includes:
 `python3`, `uv`, `ripgrep`, `imagemagick`, `pandoc`, `quarto`, `docx-review`, `xlsx-review`, `pptx-review`, `pubmed-cli`, and `irl`.
