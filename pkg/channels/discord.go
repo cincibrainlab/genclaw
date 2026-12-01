@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -75,6 +76,9 @@ type DiscordChannel struct {
 	inboundMu             sync.Mutex
 	recentInbound         map[string]inboundMessageFingerprint
 	accessGate            *workspaceaccess.Gate
+	resyncMu              sync.Mutex
+	resyncViews           map[string]map[int64]struct{}
+	resyncPending         map[string]bool
 }
 
 // SetThemeHandler sets the callback for the /theme slash command.
@@ -92,6 +96,14 @@ func NewDiscordChannel(cfg config.DiscordConfig, messageBus *bus.MessageBus) (*D
 	if err != nil {
 		return nil, fmt.Errorf("failed to create discord session: %w", err)
 	}
+	if gate != nil {
+		transport := session.Client.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		session.Client.Transport = &discordAccessTransport{base: transport, gate: gate}
+		session.Client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	// Explicitly request message-content events for gateway delivery in guild channels.
 	// DiscordGo defaults to IntentsAllWithoutPrivileged, which excludes MessageContent.
 	session.Identify.Intents = discordgo.IntentsAllWithoutPrivileged | discordgo.IntentsMessageContent
@@ -108,11 +120,11 @@ func NewDiscordChannel(cfg config.DiscordConfig, messageBus *bus.MessageBus) (*D
 		typing:      make(map[string]*typingState),
 		typingEvery: typingInterval,
 		sendMessageFn: func(channelID string, msg bus.OutboundMessage) error {
-			_, err := session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+			_, err := session.ChannelMessageSendComplex(channelID, discordMessageSend(msg), discordRequestOptions(gate, msg)...)
 			return err
 		},
 		sendProgressMessageFn: func(channelID string, msg bus.OutboundMessage) (string, error) {
-			sent, err := session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+			sent, err := session.ChannelMessageSendComplex(channelID, discordMessageSend(msg), discordRequestOptions(gate, msg)...)
 			if err != nil {
 				return "", err
 			}
@@ -125,7 +137,7 @@ func NewDiscordChannel(cfg config.DiscordConfig, messageBus *bus.MessageBus) (*D
 			return session.ChannelTyping(channelID)
 		},
 		editMessageFn: func(channelID, messageID string, msg bus.OutboundMessage) error {
-			_, err := session.ChannelMessageEditComplex(discordMessageEdit(channelID, messageID, msg))
+			_, err := session.ChannelMessageEditComplex(discordMessageEdit(channelID, messageID, msg), discordRequestOptions(gate, msg)...)
 			return err
 		},
 		interactionRespondFn: func(interaction *discordgo.Interaction, resp *discordgo.InteractionResponse) error {
@@ -242,6 +254,9 @@ func (c *DiscordChannel) SetSlashSkillCatalogCallback(cb func(channelID, guildID
 // Messages are returned in reverse chronological order (newest first) by the API;
 // the caller is responsible for reversing if chronological order is needed.
 func (c *DiscordChannel) GetChannelMessages(channelID string, limit int, beforeID string) ([]*discordgo.Message, error) {
+	if c.accessGate != nil {
+		return nil, workspaceaccess.ErrUnavailable
+	}
 	if c.session == nil {
 		return nil, fmt.Errorf("discord session not available")
 	}
@@ -302,6 +317,8 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 				"error": err.Error(),
 			})
 		}
+	} else if err := c.registerResync(ctx); err != nil {
+		logger.WarnC("discord", "Could not register /resync on this gateway")
 	}
 
 	return nil
@@ -347,6 +364,7 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) erro
 	// 使用传入的 ctx 进行超时控制
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
+	msg.SendContext = sendCtx
 
 	done := make(chan error, 1)
 	go func() {
@@ -365,6 +383,7 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) erro
 }
 
 func (c *DiscordChannel) SendOrEditProgress(ctx context.Context, chatID, messageID string, msg bus.OutboundMessage) (string, error) {
+	msg.SendContext = ctx
 	if c.accessGate != nil && msg.ChatID != chatID {
 		return "", workspaceaccess.ErrUnavailable
 	}
@@ -660,12 +679,11 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 }
 
 func (c *DiscordChannel) handleInteractionCreate(_ *discordgo.Session, i *discordgo.InteractionCreate) {
-	// Slash callbacks can emit outside the scoped bus pipeline. Until their
-	// lifecycle is guarded end-to-end, protected deployments do not accept them.
-	if c.accessGate != nil {
+	if i == nil || i.Interaction == nil {
 		return
 	}
-	if i == nil || i.Interaction == nil {
+	if c.accessGate != nil {
+		c.handleProtectedResync(i.Interaction)
 		return
 	}
 	data := i.ApplicationCommandData()
@@ -1141,7 +1159,7 @@ func (c *DiscordChannel) sendMessage(channelID string, msg bus.OutboundMessage) 
 	if c.session == nil {
 		return fmt.Errorf("discord session is nil")
 	}
-	_, err := c.session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+	_, err := c.session.ChannelMessageSendComplex(channelID, discordMessageSend(msg), discordRequestOptions(c.accessGate, msg)...)
 	return err
 }
 
@@ -1158,7 +1176,7 @@ func (c *DiscordChannel) sendProgressMessage(channelID string, msg bus.OutboundM
 		}
 		return "", nil
 	}
-	sent, err := c.session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+	sent, err := c.session.ChannelMessageSendComplex(channelID, discordMessageSend(msg), discordRequestOptions(c.accessGate, msg)...)
 	if err != nil {
 		return "", err
 	}
@@ -1172,7 +1190,7 @@ func (c *DiscordChannel) editProgressMessage(channelID, messageID string, msg bu
 	if c.session == nil {
 		return fmt.Errorf("discord session is nil")
 	}
-	_, err := c.session.ChannelMessageEditComplex(discordMessageEdit(channelID, messageID, msg))
+	_, err := c.session.ChannelMessageEditComplex(discordMessageEdit(channelID, messageID, msg), discordRequestOptions(c.accessGate, msg)...)
 	return err
 }
 

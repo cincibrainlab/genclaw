@@ -1,6 +1,10 @@
 package bus
 
-import "github.com/sipeed/picoclaw/pkg/workspaceaccess"
+import (
+	"context"
+
+	"github.com/sipeed/picoclaw/pkg/workspaceaccess"
+)
 
 type InboundMessage struct {
 	// WorkspaceIdentity is set by the gateway adapter, never decoded from input.
@@ -35,6 +39,8 @@ type OutboundEmbed struct {
 }
 
 type OutboundMessage struct {
+	// SendContext is the lifetime of the current transport call, not a persisted capability.
+	SendContext       context.Context           `json:"-"`
 	WorkspaceIdentity *workspaceaccess.Identity `json:"-"`
 	Channel           string                    `json:"channel"`
 	ChatID            string                    `json:"chat_id"`

@@ -83,33 +83,65 @@ func (g *Gate) Authorize(ctx context.Context, identity Identity) (Identity, erro
 		(identity.WorkspaceID != "" && !workspaceID(identity.WorkspaceID)) {
 		return Identity{}, ErrUnavailable
 	}
-	body, err := json.Marshal(identity)
-	if err != nil {
-		return Identity{}, ErrUnavailable
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://workspace-access/v1/authorize", bytes.NewReader(body))
-	if err != nil {
-		return Identity{}, ErrUnavailable
-	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := g.client.Do(request)
-	if err != nil {
-		return Identity{}, ErrUnavailable
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return Identity{}, ErrUnavailable
-	}
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	var grant struct {
 		WorkspaceID string `json:"workspace_id"`
 	}
-	if err != nil || len(raw) > maxResponseBytes || json.Unmarshal(raw, &grant) != nil || !workspaceID(grant.WorkspaceID) ||
+	if err := g.request(ctx, "/v1/authorize", identity, &grant, maxResponseBytes); err != nil || !workspaceID(grant.WorkspaceID) ||
 		(identity.WorkspaceID != "" && identity.WorkspaceID != grant.WorkspaceID) {
 		return Identity{}, ErrUnavailable
 	}
 	identity.WorkspaceID = grant.WorkspaceID
 	return identity, nil
+}
+
+// Resync returns the current verified workspace IDs for the authenticated
+// gateway sender. Channel links are deliberately discarded by this caller.
+func (g *Gate) Resync(ctx context.Context, senderID string) (map[int64]struct{}, error) {
+	if g == nil || !snowflake(senderID) {
+		return nil, ErrUnavailable
+	}
+	request := struct {
+		SenderID string `json:"sender_id"`
+	}{senderID}
+	var view []struct {
+		RepositoryID int64 `json:"repository_id"`
+	}
+	if err := g.request(ctx, "/v1/resync", request, &view, 1<<20); err != nil || view == nil {
+		return nil, ErrUnavailable
+	}
+	ids := make(map[int64]struct{}, len(view))
+	for _, ws := range view {
+		if ws.RepositoryID < 1 {
+			return nil, ErrUnavailable
+		}
+		ids[ws.RepositoryID] = struct{}{}
+	}
+	return ids, nil
+}
+
+func (g *Gate) request(ctx context.Context, path string, input, output any, limit int64) error {
+	body, err := json.Marshal(input)
+	if err != nil {
+		return ErrUnavailable
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://workspace-access"+path, bytes.NewReader(body))
+	if err != nil {
+		return ErrUnavailable
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := g.client.Do(request)
+	if err != nil {
+		return ErrUnavailable
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return ErrUnavailable
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || int64(len(raw)) > limit || json.Unmarshal(raw, output) != nil {
+		return ErrUnavailable
+	}
+	return nil
 }
 
 func snowflake(id string) bool {

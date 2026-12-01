@@ -86,6 +86,7 @@ func TestWorkspaceAccessOrdinaryQueuedJobsRetainScope(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("ordinary queued job did not run")
 	}
+	waitForNoActiveJobs(t, jm, target.key())
 	if progress.calls.Load() == 0 {
 		t.Fatal("progress lost scope")
 	}

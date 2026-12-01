@@ -460,7 +460,9 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 	}
 
 	return &AgentLoop{
-		accessGate: gate, accessErr: accessErr, protected: protected,
+		accessGate:      gate,
+		accessErr:       accessErr,
+		protected:       protected,
 		bus:             msgBus,
 		provider:        provider,
 		workspace:       workspace,

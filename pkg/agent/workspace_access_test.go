@@ -238,7 +238,7 @@ func TestWorkspaceAccessDeniedStartAndUnscopedEntrancesNeverCallProvider(t *test
 	}
 }
 
-func TestWorkspaceAccessRechecksBeforeFileToolAndBlocksBypasses(t *testing.T) {
+func TestWorkspaceAccessBlocksUnboundToolsAndBypasses(t *testing.T) {
 	for _, mode := range []string{"write_file", "revoke before tool", "read_file", "list_dir", "word_count", "message", "exec", "spawn", "subagent", "channel_history"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := liveAccessSocket(t)
