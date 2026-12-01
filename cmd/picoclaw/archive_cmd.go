@@ -60,6 +60,10 @@ func archiveDiscordCmd(args []string) {
 		legacy = append(legacy, dir)
 	}
 	sm := session.NewSessionManager(filepath.Join(paths.WorkspaceStateDir(workspace), "sessions"), legacy...)
+	if err := sm.LoadError(); err != nil {
+		fmt.Printf("Error loading sessions: %v\n", err)
+		return
+	}
 	manager := discordarchive.NewManager(workspace, sm, cfg.Channels.Discord.Archive)
 
 	sub := strings.ToLower(strings.TrimSpace(args[0]))

@@ -14,6 +14,31 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
+func TestSessionDirectorySymlinkIsNotChmodded(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "shared")
+	if err := os.Mkdir(target, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "sessions")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip(err)
+	}
+	sm := NewSessionManager(link)
+	if err := sm.LoadError(); err != nil {
+		t.Fatal(err)
+	}
+	sm.AddMessage("chat", "user", "secret")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := os.Stat(target)
+	file, err := os.Stat(filepath.Join(target, "chat.json"))
+	if err != nil || dir.Mode().Perm() != 0755 || file.Mode().Perm() != 0600 {
+		t.Fatalf("target mode %o, file %v, error %v", dir.Mode().Perm(), file, err)
+	}
+}
+
 func TestSaveWithoutHardLinks(t *testing.T) {
 	old := linkSessionFile
 	linkSessionFile = func(string, string) error { return syscall.ENOTSUP }

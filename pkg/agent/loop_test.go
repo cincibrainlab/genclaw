@@ -116,9 +116,6 @@ func TestLegacyRuntimeNewSessionPrivateInPublicDirectory(t *testing.T) {
 	}
 	al := NewAgentLoop(config.DefaultConfig(), bus.NewMessageBus(), &mockProvider{})
 	defer al.Stop()
-	if info, err := os.Stat(dir); err != nil || info.Mode().Perm()&0077 != 0 {
-		t.Fatalf("session directory permissions: %v %v", info, err)
-	}
 	al.sessions.AddMessage("private", "user", "secret")
 	if err := al.sessions.Save("private"); err != nil {
 		t.Fatal(err)
@@ -126,6 +123,26 @@ func TestLegacyRuntimeNewSessionPrivateInPublicDirectory(t *testing.T) {
 	info, err := os.Stat(filepath.Join(dir, "private.json"))
 	if err != nil || info.Mode().Perm()&0077 != 0 {
 		t.Fatalf("session permissions: %v %v", info, err)
+	}
+}
+
+func TestSessionInitializationFailureStopsAgentTurn(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "user"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = filepath.Join(home, "workspace")
+	dir := paths.WorkspaceStateDir(cfg.WorkspacePath())
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sessions"), []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
+	defer al.Stop()
+	if _, err := al.ProcessDirect(context.Background(), "hello", "chat"); err == nil || !strings.Contains(err.Error(), "session") {
+		t.Fatalf("initialization failure not surfaced: %v", err)
 	}
 }
 

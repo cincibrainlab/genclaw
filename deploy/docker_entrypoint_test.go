@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -29,8 +30,62 @@ func TestDockerLayoutMatchesConfiguredRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(compose), "${SCICLAW_CONFIG_PATH:-./config/config.json}:/root/.sciclaw/config.json:ro") != 2 {
+	if strings.Count(string(compose), "${SCICLAW_CONFIG_PATH:-./config/config.json}:${SCICLAW_CONTAINER_STATE_ROOT:-/root/.sciclaw}/config.json:ro") != 2 {
 		t.Fatalf("compose must mount the selected config for both services: %s", compose)
+	}
+}
+
+func TestDockerComposeSupportsLegacyLayout(t *testing.T) {
+	data, err := os.ReadFile("../docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"${SCICLAW_CONTAINER_STATE_ROOT:-/root/.sciclaw}/config.json", "${SCICLAW_CONTAINER_STATE_ROOT:-/root/.sciclaw}", "${SCICLAW_CONTAINER_WORKSPACE:-/root/sciclaw/workspaces/default}"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("missing selectable mount %s", want)
+		}
+	}
+}
+
+func TestDockerLegacyRuntimeMounts(t *testing.T) {
+	if os.Getenv("SCICLAW_DOCKER_INTEGRATION") != "1" {
+		t.Skip("set SCICLAW_DOCKER_INTEGRATION=1 to run the local container integration")
+	}
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "sciclaw")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/picoclaw")
+	build.Dir = ".."
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	state := filepath.Join(tmp, "state")
+	workspace := filepath.Join(tmp, "workspace")
+	if err := os.MkdirAll(filepath.Join(workspace, "sessions"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "sessions", "chat.json"), []byte(`{"key":"discord:chat","messages":[{"role":"user","content":"legacy"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		base := []string{"run", "--rm", "--pull=never", "--network=none", "-e", "SCICLAW_HOME=/root/sciclaw", "-e", "SCICLAW_STATE_HOME=/root/.sciclaw", "-v", bin + ":/test/sciclaw:ro", "-v", state + ":/root/.picoclaw", "-v", workspace + ":/root/.picoclaw/workspace", "--entrypoint", "/test/sciclaw", "alpine:latest"}
+		out, err := exec.Command("docker", append(base, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("docker %v: %v %s", args, err, out)
+		}
+		return string(out)
+	}
+	if out := run("status"); !strings.Contains(out, "/root/.picoclaw/config.json") || !strings.Contains(out, "/root/.picoclaw/workspace") {
+		t.Fatalf("wrong selected paths: %s", out)
+	}
+	if out := run("archive", "discord", "list"); !strings.Contains(out, "discord:chat | messages=1") {
+		t.Fatalf("mounted legacy history unavailable: %s", out)
 	}
 }
 

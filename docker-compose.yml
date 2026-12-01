@@ -11,14 +11,14 @@ services:
     profiles:
       - agent
     volumes:
-      - ${SCICLAW_CONFIG_PATH:-./config/config.json}:/root/.sciclaw/config.json:ro
+      - ${SCICLAW_CONFIG_PATH:-./config/config.json}:${SCICLAW_CONTAINER_STATE_ROOT:-/root/.sciclaw}/config.json:ro
       - sciclaw-profile:/root/sciclaw/profile
       - sciclaw-global-skills:/root/sciclaw/skills
       - sciclaw-templates:/root/sciclaw/templates
       - sciclaw-backups:/root/sciclaw/backups
       - sciclaw-addons:/root/sciclaw/addons
-      - sciclaw-workspace:/root/sciclaw/workspaces/default
-      - sciclaw-state:/root/.sciclaw
+      - sciclaw-workspace:${SCICLAW_CONTAINER_WORKSPACE:-/root/sciclaw/workspaces/default}
+      - sciclaw-state:${SCICLAW_CONTAINER_STATE_ROOT:-/root/.sciclaw}
     entrypoint: ["sciclaw", "agent"]
     stdin_open: true
     tty: true
@@ -37,15 +37,15 @@ services:
       - gateway
     volumes:
       # Configuration file
-      - ${SCICLAW_CONFIG_PATH:-./config/config.json}:/root/.sciclaw/config.json:ro
+      - ${SCICLAW_CONFIG_PATH:-./config/config.json}:${SCICLAW_CONTAINER_STATE_ROOT:-/root/.sciclaw}/config.json:ro
       - sciclaw-profile:/root/sciclaw/profile
       - sciclaw-global-skills:/root/sciclaw/skills
       - sciclaw-templates:/root/sciclaw/templates
       - sciclaw-backups:/root/sciclaw/backups
       - sciclaw-addons:/root/sciclaw/addons
       # Persistent user workspace and separate machine-managed state
-      - sciclaw-workspace:/root/sciclaw/workspaces/default
-      - sciclaw-state:/root/.sciclaw
+      - sciclaw-workspace:${SCICLAW_CONTAINER_WORKSPACE:-/root/sciclaw/workspaces/default}
+      - sciclaw-state:${SCICLAW_CONTAINER_STATE_ROOT:-/root/.sciclaw}
     command: ["gateway"]
 
 volumes:

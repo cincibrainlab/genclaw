@@ -543,6 +543,9 @@ func openAIFamilyModel(model string) bool {
 }
 
 func (al *AgentLoop) Run(ctx context.Context) error {
+	if err := al.sessions.LoadError(); err != nil {
+		return fmt.Errorf("session initialization: %w", err)
+	}
 	al.running.Store(true)
 
 	for al.running.Load() {
@@ -733,6 +736,9 @@ func (al *AgentLoop) processMessageWithProgress(ctx context.Context, msg bus.Inb
 }
 
 func (al *AgentLoop) processMessageWithMedia(ctx context.Context, msg bus.InboundMessage, onProgress func(phase, detail string)) (string, []bus.OutboundAttachment, error) {
+	if err := al.sessions.LoadError(); err != nil {
+		return "", nil, fmt.Errorf("session initialization: %w", err)
+	}
 	// Add message preview to log (show full content for error messages)
 	var logContent string
 	if strings.Contains(msg.Content, "Error:") || strings.Contains(msg.Content, "error") {

@@ -106,11 +106,6 @@ func NewSessionManager(storage string, legacy ...string) *SessionManager {
 			sm.loadErr = err
 			return sm
 		}
-		if err := os.Chmod(storage, 0700); err != nil {
-			sm.storageErr = err
-			sm.loadErr = err
-			return sm
-		}
 		if err := sm.loadSessionsWithTimeout(sessionLoadTimeout, legacy...); err != nil {
 			sm.loadErr = err
 			logger.WarnCF("session", "Session preload skipped", map[string]interface{}{
