@@ -25,7 +25,7 @@ func UserHome() string {
 
 func StateHome() string {
 	if legacyRuntime {
-		return rootFromEnv("SCICLAW_STATE_HOME", ".picoclaw")
+		return rootFromEnv("", ".picoclaw")
 	}
 	return rootFromEnv("SCICLAW_STATE_HOME", ".genclaw")
 }
@@ -59,7 +59,7 @@ func AddonsDir() string {
 
 func DefaultWorkspace() string {
 	if legacyRuntime {
-		return filepath.Join(UserHome(), "workspace")
+		return filepath.Join(rootFromEnv("", ".picoclaw"), "workspace")
 	}
 	return filepath.Join(UserHome(), "workspaces", "default")
 }
@@ -121,7 +121,7 @@ func InteractiveHistoryPath() string {
 }
 
 func WorkspaceStateDir(workspacePath string) string {
-	if legacyRuntime && strings.TrimSpace(os.Getenv("SCICLAW_STATE_HOME")) == "" {
+	if legacyRuntime {
 		return workspacePath
 	}
 	return WorkspaceStateDirForRoots(workspacePath, UserHome(), StateHome())
@@ -181,11 +181,10 @@ func ValidateHomes() error {
 	if legacyRuntime {
 		// Only the implicit legacy root may overlap or point into PicoClaw.
 		userOverride := strings.TrimSpace(os.Getenv("SCICLAW_HOME")) != ""
-		stateOverride := strings.TrimSpace(os.Getenv("SCICLAW_STATE_HOME")) != ""
-		if (userOverride && IsPicoClawPath(userHome)) || (stateOverride && IsPicoClawPath(stateHome)) {
+		if userOverride && IsPicoClawPath(userHome) {
 			return fmt.Errorf("configured roots must not point into ~/.picoclaw")
 		}
-		if (userOverride || stateOverride) &&
+		if userOverride &&
 			(pathsOverlap(userHome, stateHome) || pathsOverlap(resolvePhysicalPath(userHome), resolvePhysicalPath(stateHome))) {
 			return fmt.Errorf("SCICLAW_HOME and SCICLAW_STATE_HOME must be separate, non-nested directories")
 		}
@@ -212,9 +211,6 @@ func ValidateWorkspace(workspacePath string) error {
 	if legacyRuntime {
 		if err := ValidateHomes(); err != nil {
 			return err
-		}
-		if strings.TrimSpace(os.Getenv("SCICLAW_STATE_HOME")) != "" && (pathsOverlap(cleanAbsolute(workspacePath), StateHome()) || pathsOverlap(resolvePhysicalPath(workspacePath), resolvePhysicalPath(StateHome()))) {
-			return fmt.Errorf("workspace must not overlap SCICLAW_STATE_HOME: %s", workspacePath)
 		}
 		return nil
 	}

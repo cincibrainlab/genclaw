@@ -70,6 +70,65 @@ func TestLegacyRuntimeAgentReadsExistingSession(t *testing.T) {
 	}
 }
 
+func TestLegacyRuntimeSessionWritesStayPrivateAndInPlace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "override"))
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	workspace := filepath.Join(home, ".picoclaw", "workspace")
+	dir := filepath.Join(workspace, "sessions")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(dir, "chat.json")
+	if err := os.WriteFile(name, []byte(`{"key":"chat","messages":[{"role":"user","content":"old"}]}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
+	defer al.Stop()
+	al.sessions.AddMessage("chat", "user", "new")
+	if err := al.sessions.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(name)
+	if err != nil || !strings.Contains(string(data), `"new"`) || !strings.Contains(string(data), `"old"`) {
+		t.Fatalf("in-place history: %s %v", data, err)
+	}
+	info, err := os.Stat(name)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("session permissions: %v %v", info, err)
+	}
+}
+
+func TestLegacyRuntimeNewSessionPrivateInPublicDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", "")
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	dir := filepath.Join(home, ".picoclaw", "workspace", "sessions")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	al := NewAgentLoop(config.DefaultConfig(), bus.NewMessageBus(), &mockProvider{})
+	defer al.Stop()
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("session directory permissions: %v %v", info, err)
+	}
+	al.sessions.AddMessage("private", "user", "secret")
+	if err := al.sessions.Save("private"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "private.json"))
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("session permissions: %v %v", info, err)
+	}
+}
+
 type diagnosticMockProvider struct {
 	response    string
 	diagnostics *providers.ResponseDiagnostics

@@ -38,6 +38,7 @@ RUN bun build --compile --outfile /out/mcp-server-cli src/index.ts
 FROM debian:bookworm-slim
 
 ARG TARGETARCH
+ENV SCICLAW_HOME=/root/sciclaw SCICLAW_STATE_HOME=/root/.sciclaw
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \

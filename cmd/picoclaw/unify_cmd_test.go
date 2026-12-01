@@ -9,7 +9,71 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/auth"
+	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/paths"
+	"github.com/sipeed/picoclaw/pkg/session"
 )
+
+func TestLegacyRuntimeSelectionHelper(t *testing.T) {
+	if os.Getenv("TEST_LEGACY_SELECTION") != "1" {
+		return
+	}
+	os.Args = []string{"sciclaw", "version"}
+	main()
+	cred, err := auth.GetCredential("openai")
+	if err != nil || cred == nil || cred.AccessToken != "old" {
+		t.Fatalf("legacy auth: %#v %v", cred, err)
+	}
+	cred.AccessToken = "new"
+	if err := auth.SetCredential("openai", cred); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(paths.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sm := session.NewSessionManager(filepath.Join(paths.WorkspaceStateDir(cfg.WorkspacePath()), "sessions"))
+	if got := sm.GetOrCreate("chat").Messages; len(got) != 1 || got[0].Content != "old" {
+		t.Fatalf("legacy session: %#v", got)
+	}
+	sm.AddMessage("chat", "user", "new")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyRuntimeSelectionUpdatesLegacyAuthAndSession(t *testing.T) {
+	home := t.TempDir()
+	for name, data := range map[string]string{
+		".picoclaw/config.json":                  "{}",
+		".picoclaw/auth.json":                    `{"credentials":{"openai":{"access_token":"old"}}}`,
+		".picoclaw/workspace/sessions/chat.json": `{"key":"chat","messages":[{"role":"user","content":"old"}]}`,
+	} {
+		path := filepath.Join(home, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLegacyRuntimeSelectionHelper$")
+	cmd.Env = append(os.Environ(), "TEST_LEGACY_SELECTION=1", "HOME="+home, "SCICLAW_HOME="+filepath.Join(home, "visible"), "SCICLAW_STATE_HOME="+filepath.Join(home, "state"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("legacy runtime: %v %s", err, out)
+	}
+	for _, name := range []string{".picoclaw/auth.json", ".picoclaw/workspace/sessions/chat.json"} {
+		data, err := os.ReadFile(filepath.Join(home, name))
+		if err != nil || !strings.Contains(string(data), `"new"`) {
+			t.Fatalf("%s not updated: %s %v", name, data, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "state")); !os.IsNotExist(err) {
+		t.Fatalf("override unexpectedly written: %v", err)
+	}
+}
 
 func TestUnifyCommandHelper(t *testing.T) {
 	if os.Getenv("TEST_UNIFY_COMMAND") != "1" {

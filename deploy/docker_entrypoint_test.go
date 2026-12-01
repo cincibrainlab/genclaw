@@ -8,6 +8,32 @@ import (
 	"testing"
 )
 
+func TestDockerLayoutMatchesConfiguredRoots(t *testing.T) {
+	dockerfile, err := os.ReadFile("../Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"SCICLAW_HOME=/root/sciclaw", "SCICLAW_STATE_HOME=/root/.sciclaw"} {
+		if !strings.Contains(string(dockerfile), value) {
+			t.Errorf("Dockerfile missing %s", value)
+		}
+	}
+	overlay, err := os.ReadFile("../docker-compose.mcp.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(overlay), ":/root/.picoclaw/config.json:ro") {
+		t.Fatalf("MCP overlay mounts config outside selected root: %s", overlay)
+	}
+	compose, err := os.ReadFile("../docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(compose), "${SCICLAW_CONFIG_PATH:-./config/config.json}:/root/.sciclaw/config.json:ro") != 2 {
+		t.Fatalf("compose must mount the selected config for both services: %s", compose)
+	}
+}
+
 func TestDockerEntrypointPreservesWorkspaceSkills(t *testing.T) {
 	tmp := t.TempDir()
 	workspace := filepath.Join(tmp, "workspace", "skills")

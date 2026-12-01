@@ -39,9 +39,10 @@ type SessionManager struct {
 	files    map[string]string
 	mu       sync.RWMutex
 	// ponytail: serialize saves per manager; use per-key locks if throughput requires it.
-	saveMu  sync.Mutex
-	storage string
-	loadErr error
+	saveMu     sync.Mutex
+	storage    string
+	loadErr    error
+	storageErr error
 }
 
 var (
@@ -100,7 +101,16 @@ func NewSessionManager(storage string, legacy ...string) *SessionManager {
 	}
 
 	if storage != "" {
-		os.MkdirAll(storage, 0755)
+		if err := os.MkdirAll(storage, 0700); err != nil {
+			sm.storageErr = err
+			sm.loadErr = err
+			return sm
+		}
+		if err := os.Chmod(storage, 0700); err != nil {
+			sm.storageErr = err
+			sm.loadErr = err
+			return sm
+		}
 		if err := sm.loadSessionsWithTimeout(sessionLoadTimeout, legacy...); err != nil {
 			sm.loadErr = err
 			logger.WarnCF("session", "Session preload skipped", map[string]interface{}{
@@ -487,6 +497,9 @@ func (sm *SessionManager) Save(key string) error {
 	if sm.storage == "" {
 		return nil
 	}
+	if sm.storageErr != nil {
+		return sm.storageErr
+	}
 	sm.saveMu.Lock()
 	defer sm.saveMu.Unlock()
 	saveStartedAt := time.Now()
@@ -579,7 +592,7 @@ func (sm *SessionManager) Save(key string) error {
 		}
 		return err
 	}
-	if err := tmpFile.Chmod(0644); err != nil {
+	if err := tmpFile.Chmod(0600); err != nil {
 		_ = tmpFile.Close()
 		if strings.HasPrefix(key, "discord:") {
 			logger.WarnCF("session", "Session save chmod failed", map[string]interface{}{

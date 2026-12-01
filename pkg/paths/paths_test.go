@@ -6,6 +6,18 @@ import (
 	"testing"
 )
 
+func TestLegacyDefaultWorkspaceIgnoresVisibleOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+	t.Setenv("SCICLAW_STATE_HOME", "")
+	SetLegacyRuntime(true)
+	t.Cleanup(func() { SetLegacyRuntime(false) })
+	if got, want := DefaultWorkspace(), filepath.Join(home, ".picoclaw", "workspace"); got != want {
+		t.Fatalf("workspace = %q, want %q", got, want)
+	}
+}
+
 func TestLegacyRuntimePaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -26,8 +38,8 @@ func TestLegacyRuntimePaths(t *testing.T) {
 	}
 	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
 	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
-	if UserHome() != filepath.Join(home, "visible") || StateHome() != filepath.Join(home, "state") {
-		t.Fatalf("overrides ignored: %q %q", UserHome(), StateHome())
+	if UserHome() != filepath.Join(home, "visible") || StateHome() != legacy {
+		t.Fatalf("legacy roots: %q %q", UserHome(), StateHome())
 	}
 }
 

@@ -3,7 +3,7 @@
 ## Owner-approved revision (supersedes conflicting text below)
 
 - Startup never migrates or copies legacy data. Prefer an existing GenClaw config; otherwise use an existing PicoClaw config and its legacy runtime directories. Fresh installations use GenClaw roots.
-- While using PicoClaw, visibly explain the risk of conflicts with PicoClaw and direct the user to `sciclaw migrate --unify`. Preserve independent root overrides.
+- While using PicoClaw, visibly explain the risk of conflicts with PicoClaw and direct the user to `sciclaw migrate --unify`. Keep config, auth, default workspace, and workspace state in the legacy layout; independent root overrides select GenClaw destinations and visible resources without splitting legacy state.
 - Ignore SciClaw split roots during startup and manual migration; do not import them or block on their presence.
 - Migration is opt-in via `sciclaw migrate --unify`. Preserve PicoClaw originals and retain the existing destination conflict, credential selection, backup, and safety rules.
 

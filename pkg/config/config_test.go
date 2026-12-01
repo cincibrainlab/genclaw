@@ -47,6 +47,29 @@ func TestDefaultConfigUsesVisibleRootOverride(t *testing.T) {
 	}
 }
 
+func TestLegacyConfigWithVisibleOverrideUsesOriginalWorkspace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	file := filepath.Join(home, ".picoclaw", "config.json")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".picoclaw", "workspace"); cfg.WorkspacePath() != want {
+		t.Fatalf("workspace %q, want %q", cfg.WorkspacePath(), want)
+	}
+}
+
 func TestDefaultConfigUsesPortableWorkspace(t *testing.T) {
 	t.Setenv("SCICLAW_HOME", "")
 	cfg := DefaultConfig()
