@@ -1899,7 +1899,7 @@ func gatewayCmd() {
 
 	var loopPool *routing.AgentLoopPool
 	var jobManager *routing.JobManager
-	btwLaneResolver := func(target routing.LoopTarget) (routing.JobRunner, error) {
+	btwLaneFactory := func(target routing.LoopTarget) (routing.JobRunner, error) {
 		cloned, err := routing.CloneConfigForTarget(cfg, target)
 		if err != nil {
 			return nil, err
@@ -1911,8 +1911,15 @@ func gatewayCmd() {
 		al := agent.NewAgentLoopWithOptions(cloned, msgBus, loopProvider, agent.LoopOptions{
 			ToolProfile: agent.ToolProfileSideLane,
 		})
+		if err := al.InitializationError(); err != nil {
+			al.Stop()
+			return nil, err
+		}
 		attachChannelHistoryCallback(al, channelHistoryCB)
 		return al, nil
+	}
+	btwLaneResolver := func(ctx context.Context, target routing.LoopTarget) (routing.JobRunner, error) {
+		return routing.ResolveJobRunner(ctx, nil, func() (routing.JobRunner, error) { return btwLaneFactory(target) })
 	}
 	if cfg.Jobs.Enabled && cfg.Jobs.DiscordAsyncDefault {
 		jm, jmErr := routing.NewJobManager(
@@ -1920,9 +1927,9 @@ func gatewayCmd() {
 			cfg.Jobs,
 			msgBus,
 			channelManager,
-			func(target routing.LoopTarget) (routing.JobRunner, error) {
+			func(ctx context.Context, target routing.LoopTarget) (routing.JobRunner, error) {
 				if loopPool != nil {
-					return loopPool.ResolveJobHandler(target)
+					return loopPool.ResolveJobHandler(ctx, target)
 				}
 				return agentLoop, nil
 			},

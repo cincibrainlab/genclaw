@@ -2,6 +2,7 @@ package routing
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,133 @@ func TestRealAgentPoolPropagatesSessionLoadError(t *testing.T) {
 
 type fakeHandler struct {
 	received chan bus.InboundMessage
+}
+
+type stoppableRunner struct{ stopped chan struct{} }
+
+func (*stoppableRunner) HandleInbound(context.Context, bus.InboundMessage) {}
+func (*stoppableRunner) RunJob(context.Context, bus.InboundMessage, func(string, string)) (string, error) {
+	return "", nil
+}
+func (r *stoppableRunner) Stop() { close(r.stopped) }
+
+func TestAbandonedFactoriesDisposeTheirRunners(t *testing.T) {
+	for _, side := range []bool{false, true} {
+		t.Run(fmt.Sprint(side), func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			runner := &stoppableRunner{stopped: make(chan struct{})}
+			factory := func(LoopTarget) (JobRunner, error) {
+				close(started)
+				<-release
+				return runner, nil
+			}
+			pool := NewAgentLoopPoolWithFactories(func(t LoopTarget) (inboundHandler, error) { return factory(t) }, factory)
+			defer pool.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			result := make(chan error, 1)
+			go func() {
+				if side {
+					_, err := pool.ResolveBTWJobHandler(ctx, LoopTarget{Workspace: "/tmp/discard"})
+					result <- err
+				} else {
+					_, err := pool.ResolveJobHandler(ctx, LoopTarget{Workspace: "/tmp/discard"})
+					result <- err
+				}
+			}()
+			<-started
+			cancel()
+			<-result
+			close(release)
+			select {
+			case <-runner.stopped:
+			case <-time.After(time.Second):
+				t.Fatal("abandoned runner not stopped")
+			}
+			if pool.Size() != 0 {
+				t.Fatal("abandoned runner registered")
+			}
+		})
+	}
+}
+
+func TestPoolCloseReleasesCreationWaiters(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	pool := NewAgentLoopPoolWithFactory(func(_ LoopTarget) (inboundHandler, error) {
+		close(started)
+		<-release
+		return &fakeHandler{received: make(chan bus.InboundMessage, 1)}, nil
+	})
+	defer close(release)
+	result := make(chan error, 1)
+	target := LoopTarget{Workspace: t.TempDir()}
+	go func() {
+		result <- pool.Dispatch(context.Background(), target, bus.InboundMessage{})
+	}()
+	<-started
+	pool.Close()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("closed pool accepted dispatch")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pool close did not release creation waiter")
+	}
+}
+
+func TestPoolDoesNotRegisterAbandonedCreation(t *testing.T) {
+	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	pool := NewAgentLoopPoolWithFactory(func(_ LoopTarget) (inboundHandler, error) {
+		close(started)
+		<-release
+		defer close(finished)
+		return &fakeHandler{received: make(chan bus.InboundMessage, 1)}, nil
+	})
+	defer pool.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 2)
+	target := LoopTarget{Workspace: t.TempDir()}
+	go func() { result <- pool.Dispatch(ctx, target, bus.InboundMessage{}) }()
+	<-started
+	go func() { result <- pool.Dispatch(ctx, target, bus.InboundMessage{}) }()
+	deadline := time.After(time.Second)
+	for {
+		pool.mu.Lock()
+		waiters := len(pool.creating[target.key()].waiters)
+		pool.mu.Unlock()
+		if waiters == 2 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("second waiter did not join")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	cancel()
+	<-result
+	<-result
+	close(release)
+	<-finished
+	deadline = time.After(time.Second)
+	for {
+		pool.mu.Lock()
+		creating := len(pool.creating)
+		pool.mu.Unlock()
+		if creating == 0 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("creation did not finish")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if got := pool.Size(); got != 0 {
+		t.Fatalf("abandoned creation registered %d loops", got)
+	}
 }
 
 func (h *fakeHandler) HandleInbound(_ context.Context, msg bus.InboundMessage) {
@@ -327,7 +455,7 @@ func TestAgentLoopPool_SerializesDispatchAndRunJobOnSameHandler(t *testing.T) {
 		t.Fatal("timed out waiting for queued dispatch to start")
 	}
 
-	runner, err := pool.ResolveJobHandler(target)
+	runner, err := pool.ResolveJobHandler(context.Background(), target)
 	if err != nil {
 		t.Fatalf("ResolveJobHandler: %v", err)
 	}
@@ -382,7 +510,7 @@ func TestAgentLoopPool_ResolveSideLaneJobHandlerUsesConfiguredFactory(t *testing
 	)
 	defer pool.Close()
 
-	runner, err := pool.ResolveSideLaneJobHandler(target)
+	runner, err := pool.ResolveSideLaneJobHandler(context.Background(), target)
 	if err != nil {
 		t.Fatalf("ResolveSideLaneJobHandler: %v", err)
 	}
@@ -407,7 +535,7 @@ func TestAgentLoopPool_ResolveBTWJobHandlerDelegatesToSideLane(t *testing.T) {
 	)
 	defer pool.Close()
 
-	runner, err := pool.ResolveBTWJobHandler(LoopTarget{Workspace: "/tmp/ws-btw"})
+	runner, err := pool.ResolveBTWJobHandler(context.Background(), LoopTarget{Workspace: "/tmp/ws-btw"})
 	if err != nil {
 		t.Fatalf("ResolveBTWJobHandler: %v", err)
 	}
@@ -432,7 +560,7 @@ func TestAgentLoopPool_ResolveExternalReadOnlyJobHandlerLegacyAliasDelegatesToBT
 	)
 	defer pool.Close()
 
-	runner, err := pool.ResolveExternalReadOnlyJobHandler(LoopTarget{Workspace: "/tmp/ws-legacy"})
+	runner, err := pool.ResolveExternalReadOnlyJobHandler(context.Background(), LoopTarget{Workspace: "/tmp/ws-legacy"})
 	if err != nil {
 		t.Fatalf("ResolveExternalReadOnlyJobHandler: %v", err)
 	}

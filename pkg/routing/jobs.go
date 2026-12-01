@@ -36,7 +36,7 @@ type ProgressMessenger interface {
 	SendOrEditProgress(ctx context.Context, channelName, chatID, messageID string, msg bus.OutboundMessage) (string, error)
 }
 
-type handlerResolverFunc func(target LoopTarget) (JobRunner, error)
+type handlerResolverFunc func(ctx context.Context, target LoopTarget) (JobRunner, error)
 
 type JobClass string
 
@@ -304,7 +304,7 @@ func (jm *JobManager) ShouldHandleChannel(channel string) bool {
 	return strings.EqualFold(strings.TrimSpace(channel), "discord")
 }
 
-func (jm *JobManager) resolveForClass(class JobClass, target LoopTarget) (JobRunner, error) {
+func (jm *JobManager) resolveForClass(ctx context.Context, class JobClass, target LoopTarget) (JobRunner, error) {
 	if class == JobClassBTW {
 		jm.mu.Lock()
 		resolve := jm.resolveSideLane
@@ -312,9 +312,9 @@ func (jm *JobManager) resolveForClass(class JobClass, target LoopTarget) (JobRun
 		if resolve == nil {
 			return nil, fmt.Errorf("/btw job runner is not configured")
 		}
-		return resolve(target)
+		return resolve(ctx, target)
 	}
-	return jm.resolve(target)
+	return jm.resolve(ctx, target)
 }
 
 func (jm *JobManager) Submit(ctx context.Context, target LoopTarget, msg bus.InboundMessage) error {
@@ -947,9 +947,13 @@ func (jm *JobManager) runJob(ctx context.Context, target LoopTarget, msg bus.Inb
 
 	progress.update(JobStateRunning, "preparing_context", "Preparing context")
 
-	handler, err := jm.resolveForClass(jobClass, target)
+	handler, err := jm.resolveForClass(ctx, jobClass, target)
 	if err != nil {
-		progress.complete(JobStateFailed, "failed", "Failed to start", err)
+		if ctx.Err() != nil {
+			progress.complete(JobStateCancelled, "cancelled", "Cancelled", ctx.Err())
+		} else {
+			progress.complete(JobStateFailed, "failed", "Failed to start", err)
+		}
 		return
 	}
 

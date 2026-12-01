@@ -5,6 +5,7 @@ package routing
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,5 +127,87 @@ func TestDispatchCancelsWhileRealSessionPreloadBlocked(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("successful dispatch did not reach provider")
+	}
+}
+
+func TestJobCancellationDuringRealSessionPreload(t *testing.T) {
+	for _, sideLane := range []bool{false, true} {
+		t.Run(fmt.Sprintf("side=%t", sideLane), func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("SCICLAW_HOME", filepath.Join(home, "user"))
+			t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+			cfg := config.DefaultConfig()
+			cfg.Agents.Defaults.Workspace = filepath.Join(home, "blocked")
+			dir := filepath.Join(paths.WorkspaceStateDir(cfg.WorkspacePath()), "sessions")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			fifo := filepath.Join(dir, "chat.json")
+			if err := syscall.Mkfifo(fifo, 0600); err != nil {
+				t.Fatal(err)
+			}
+			opened, release, writerDone, created := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(writerDone)
+				f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+				if err != nil {
+					return
+				}
+				defer f.Close()
+				close(opened)
+				<-release
+				_, _ = f.WriteString(`{"key":"chat","messages":[{"role":"user","content":"old"}]}`)
+			}()
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(func() { unblock(); <-writerDone; <-created })
+			fast := &fakeJobRunner{started: make(chan struct{})}
+			factory := func(target LoopTarget) (JobRunner, error) {
+				if target.Workspace != cfg.WorkspacePath() {
+					return fast, nil
+				}
+				defer close(created)
+				return agent.NewAgentLoop(cfg, bus.NewMessageBus(), &preloadProvider{messages: make(chan []providers.Message, 1)}), nil
+			}
+			pool := NewAgentLoopPoolWithFactories(func(target LoopTarget) (inboundHandler, error) { return factory(target) }, factory)
+			defer pool.Close()
+			jm, err := NewJobManager(filepathJoin(home, "jobs.json"), config.JobsConfig{MaxConcurrent: 1}, nil, nil, pool.ResolveJobHandler)
+			if err != nil {
+				t.Fatal(err)
+			}
+			jm.SetSideLaneResolver(pool.ResolveBTWJobHandler)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			target := LoopTarget{Workspace: cfg.WorkspacePath()}
+			content := "work"
+			if sideLane {
+				content = "/btw work"
+			}
+			if err := jm.Submit(ctx, target, bus.InboundMessage{Content: content, SessionKey: "chat"}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-opened:
+			case <-time.After(5 * time.Second):
+				t.Fatal("preload did not start")
+			}
+			cancel()
+			next := LoopTarget{Workspace: filepath.Join(home, "next")}
+			if err := jm.Submit(context.Background(), next, bus.InboundMessage{Content: "work"}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-fast.started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("cancelled job kept semaphore slot")
+			}
+			waitForNoActiveJobs(t, jm, target.key())
+			waitForNoActiveJobs(t, jm, next.key())
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("session writes during preload: %v %v", entries, err)
+			}
+			unblock()
+		})
 	}
 }
