@@ -1974,6 +1974,7 @@ func gatewayCmd() {
 	}
 	go watchRoutingReload(ctx, routingDispatcher)
 	fmt.Printf("✓ Routing reload trigger: %s\n", routingReloadTriggerPath())
+	var agentRunErrors <-chan error
 	if !cfg.Routing.Enabled {
 		if jobManager != nil {
 			go runGatewayDefaultDispatch(ctx, msgBus, agentLoop, jobManager, routing.LoopTarget{
@@ -1986,7 +1987,9 @@ func gatewayCmd() {
 				},
 			})
 		} else {
-			go agentLoop.Run(ctx)
+			done := make(chan error, 1)
+			agentRunErrors = done
+			go func() { done <- agentLoop.Run(ctx) }()
 		}
 	}
 
@@ -2006,7 +2009,11 @@ func gatewayCmd() {
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt)
-	<-sigChan
+	runErr := waitGatewayExit(sigChan, agentRunErrors)
+	signal.Stop(sigChan)
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "Gateway agent failed: %v\n", runErr)
+	}
 
 	fmt.Println("\nShutting down...")
 	cancel()
@@ -2044,6 +2051,18 @@ func gatewayCmd() {
 	_ = os.Remove(gatewayStatusPath)
 	logger.DisableFileLogging()
 	fmt.Println("✓ Gateway stopped")
+	if runErr != nil {
+		os.Exit(1)
+	}
+}
+
+func waitGatewayExit(signals <-chan os.Signal, agentErrors <-chan error) error {
+	select {
+	case <-signals:
+		return nil
+	case err := <-agentErrors:
+		return err
+	}
 }
 
 func modesCmd() {

@@ -35,7 +35,9 @@ func archiveCmd() {
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Args[2])) {
 	case "discord":
-		archiveDiscordCmd(os.Args[3:])
+		if archiveDiscordCmd(os.Args[3:]) {
+			os.Exit(1)
+		}
 	case "help", "--help", "-h":
 		archiveHelp()
 	default:
@@ -44,7 +46,7 @@ func archiveCmd() {
 	}
 }
 
-func archiveDiscordCmd(args []string) {
+func archiveDiscordCmd(args []string) (failed bool) {
 	if len(args) == 0 {
 		archiveDiscordHelp()
 		return
@@ -52,7 +54,7 @@ func archiveDiscordCmd(args []string) {
 	cfg, err := loadConfig()
 	if err != nil {
 		fmt.Printf("Error loading config: %v\n", err)
-		return
+		return true
 	}
 	workspace := cfg.WorkspacePath()
 	var legacy []string
@@ -62,7 +64,7 @@ func archiveDiscordCmd(args []string) {
 	sm := session.NewSessionManager(filepath.Join(paths.WorkspaceStateDir(workspace), "sessions"), legacy...)
 	if err := sm.LoadError(); err != nil {
 		fmt.Printf("Error loading sessions: %v\n", err)
-		return
+		return true
 	}
 	manager := discordarchive.NewManager(workspace, sm, cfg.Channels.Discord.Archive)
 
@@ -167,6 +169,7 @@ func archiveDiscordCmd(args []string) {
 		fmt.Printf("Unknown archive discord command: %s\n", sub)
 		archiveDiscordHelp()
 	}
+	return
 }
 
 func parseArchiveRunOptions(args []string) (archiveRunOptions, error) {

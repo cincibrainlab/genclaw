@@ -1,9 +1,100 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/paths"
 )
+
+func TestGatewayWaitPropagatesAgentFailure(t *testing.T) {
+	signals := make(chan os.Signal)
+	failures := make(chan error, 1)
+	want := errors.New("session initialization failed")
+	failures <- want
+	if err := waitGatewayExit(signals, failures); !errors.Is(err, want) {
+		t.Fatalf("gateway ignored failure: %v", err)
+	}
+}
+
+func TestDockerGatewayLegacyMountsActualWorkspace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	visible := filepath.Join(home, "visible")
+	t.Setenv("SCICLAW_HOME", visible)
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	legacy := filepath.Join(home, ".picoclaw")
+	args := dockerGatewayArgs("image", paths.UserHome(), paths.StateHome())
+	for _, mount := range []string{legacy + ":/root/.picoclaw", visible + ":/root/sciclaw"} {
+		if !slices.Contains(args, mount) {
+			t.Errorf("missing mount %s: %v", mount, args)
+		}
+	}
+}
+
+func TestDockerGatewayGeneratedLegacyCommandContainer(t *testing.T) {
+	if os.Getenv("SCICLAW_DOCKER_INTEGRATION") != "1" {
+		t.Skip("set SCICLAW_DOCKER_INTEGRATION=1")
+	}
+	host, err := exec.Command("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_HOST", strings.TrimSpace(string(host)))
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	visible := filepath.Join(home, "visible")
+	t.Setenv("SCICLAW_HOME", visible)
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "override"))
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	legacy := filepath.Join(home, ".picoclaw")
+	if err := os.MkdirAll(filepath.Join(legacy, "workspace", "sessions"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(visible, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "workspace", "sessions", "chat.json"), []byte(`{"key":"discord:chat","messages":[{"role":"user","content":"legacy"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "sciclaw")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	generated := dockerGatewayArgs("alpine:latest", visible, legacy)
+	args := []string{}
+	for i := 0; i < len(generated); i++ {
+		switch generated[i] {
+		case "-it":
+		case "-p":
+			i++
+		case "alpine:latest":
+			args = append(args, "--pull=never", "--network=none", "-e", "SCICLAW_HOME=/root/sciclaw", "-e", "SCICLAW_STATE_HOME=/root/.sciclaw", "-v", bin+":/test/sciclaw:ro", "--entrypoint", "/test/sciclaw", generated[i])
+		case "gateway":
+			args = append(args, "archive", "discord", "list")
+		default:
+			args = append(args, generated[i])
+		}
+	}
+	out, err := exec.Command("docker", args...).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "discord:chat | messages=1") || !strings.Contains(string(out), "migrate --unify") {
+		t.Fatalf("generated Docker command: %v %s", err, out)
+	}
+}
 
 func TestTuiCmdRunsLocalAppTUI(t *testing.T) {
 	orig := runAppTUI

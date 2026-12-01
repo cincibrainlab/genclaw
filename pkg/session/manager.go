@@ -39,10 +39,11 @@ type SessionManager struct {
 	files    map[string]string
 	mu       sync.RWMutex
 	// ponytail: serialize saves per manager; use per-key locks if throughput requires it.
-	saveMu     sync.Mutex
-	storage    string
-	loadErr    error
-	storageErr error
+	saveMu      sync.Mutex
+	storage     string
+	loadErr     error
+	storageErr  error
+	preloadDone <-chan error
 }
 
 var (
@@ -102,6 +103,14 @@ func NewSessionManager(storage string, legacy ...string) *SessionManager {
 
 	if storage != "" {
 		if err := os.MkdirAll(storage, 0700); err != nil {
+			sm.storageErr = err
+			sm.loadErr = err
+			return sm
+		}
+		if info, err := os.Stat(storage); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
+			if err == nil {
+				err = fmt.Errorf("session directory is writable by other users: %s", storage)
+			}
 			sm.storageErr = err
 			sm.loadErr = err
 			return sm
@@ -215,8 +224,16 @@ func IsCompactedToolMessageContent(content string) bool {
 // LoadError reports any preload failure encountered while warming the session
 // cache from disk.
 func (sm *SessionManager) LoadError() error {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if sm.preloadDone != nil {
+		select {
+		case err := <-sm.preloadDone:
+			sm.loadErr = err
+			sm.preloadDone = nil
+		default:
+		}
+	}
 	return sm.loadErr
 }
 
@@ -782,6 +799,7 @@ func (sm *SessionManager) loadSessionsWithTimeout(timeout time.Duration, legacy 
 	case err := <-done:
 		return err
 	case <-time.After(timeout):
+		sm.preloadDone = done
 		return errSessionLoadTimed
 	}
 }

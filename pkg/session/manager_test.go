@@ -14,6 +14,75 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
+func TestPreloadTimeoutClearsAfterBackgroundCompletion(t *testing.T) {
+	dir := t.TempDir()
+	oldRead, oldTimeout := readDir, sessionLoadTimeout
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	readDir = func(path string) ([]os.DirEntry, error) {
+		<-release
+		defer close(finished)
+		return os.ReadDir(path)
+	}
+	sessionLoadTimeout = time.Millisecond
+	defer func() { readDir, sessionLoadTimeout = oldRead, oldTimeout }()
+	sm := NewSessionManager(dir)
+	if !IsLoadTimedOut(sm.LoadError()) {
+		t.Fatalf("expected timeout: %v", sm.LoadError())
+	}
+	close(release)
+	<-finished
+	deadline := time.Now().Add(time.Second)
+	for IsLoadTimedOut(sm.LoadError()) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if err := sm.LoadError(); err != nil {
+		t.Fatalf("completed preload remains failed: %v", err)
+	}
+}
+
+func TestPreloadTimeoutReportsLateFailure(t *testing.T) {
+	dir := t.TempDir()
+	oldRead, oldTimeout := readDir, sessionLoadTimeout
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	readDir = func(string) ([]os.DirEntry, error) {
+		<-release
+		defer close(finished)
+		return nil, os.ErrPermission
+	}
+	sessionLoadTimeout = time.Millisecond
+	defer func() { readDir, sessionLoadTimeout = oldRead, oldTimeout }()
+	sm := NewSessionManager(dir)
+	if !IsLoadTimedOut(sm.LoadError()) {
+		t.Fatal("expected timeout")
+	}
+	close(release)
+	<-finished
+	deadline := time.Now().Add(time.Second)
+	for IsLoadTimedOut(sm.LoadError()) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !errors.Is(sm.LoadError(), os.ErrPermission) {
+		t.Fatalf("late error lost: %v", sm.LoadError())
+	}
+}
+
+func TestSessionRejectsWritableByOtherUsers(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(dir)
+	if err := sm.LoadError(); err == nil {
+		t.Fatal("unsafe shared session directory accepted")
+	}
+	sm.AddMessage("chat", "user", "secret")
+	if err := sm.Save("chat"); err == nil {
+		t.Fatal("saved into unsafe shared directory")
+	}
+}
+
 func TestSessionDirectorySymlinkIsNotChmodded(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "shared")
