@@ -2,12 +2,47 @@ package routing
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/paths"
 )
+
+func TestRealAgentPoolPropagatesSessionLoadError(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "user"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = filepath.Join(home, "workspace")
+	cfg.Agents.Defaults.Provider = "vllm"
+	cfg.Agents.Defaults.Model = "test"
+	cfg.Providers.VLLM.APIBase = "http://127.0.0.1:1"
+	cfg.Providers.VLLM.APIKey = "test-key"
+	dir := filepath.Join(paths.WorkspaceStateDir(cfg.WorkspacePath()), "sessions")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(dir, "chat.json")
+	if err := os.WriteFile(name, []byte("invalid history"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pool := NewAgentLoopPool(cfg, bus.NewMessageBus())
+	defer pool.Close()
+	err := pool.Dispatch(context.Background(), LoopTarget{Workspace: cfg.WorkspacePath()}, bus.InboundMessage{SessionKey: "chat"})
+	if err == nil || !strings.Contains(err.Error(), "session initialization") {
+		t.Fatalf("expected session initialization error, got %v", err)
+	}
+	data, err := os.ReadFile(name)
+	if err != nil || string(data) != "invalid history" {
+		t.Fatalf("history overwritten: %q, %v", data, err)
+	}
+}
 
 type fakeHandler struct {
 	received chan bus.InboundMessage

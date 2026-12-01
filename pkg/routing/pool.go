@@ -83,6 +83,10 @@ func NewAgentLoopPool(cfg *config.Config, msgBus *bus.MessageBus, setup ...LoopS
 				return nil, fmt.Errorf("creating provider for route target: %w", err)
 			}
 			al := agent.NewAgentLoop(cloned, msgBus, loopProvider)
+			if err := al.InitializationError(); err != nil {
+				al.Stop()
+				return nil, err
+			}
 			for _, fn := range setup {
 				fn(al)
 			}
@@ -100,6 +104,10 @@ func NewAgentLoopPool(cfg *config.Config, msgBus *bus.MessageBus, setup ...LoopS
 			al := agent.NewAgentLoopWithOptions(cloned, msgBus, loopProvider, agent.LoopOptions{
 				ToolProfile: agent.ToolProfileSideLane,
 			})
+			if err := al.InitializationError(); err != nil {
+				al.Stop()
+				return nil, err
+			}
 			for _, fn := range setup {
 				fn(al)
 			}
@@ -122,11 +130,14 @@ func NewAgentLoopPoolWithFactories(factory loopFactory, sideLane jobRunnerFactor
 }
 
 func (p *AgentLoopPool) Dispatch(ctx context.Context, target LoopTarget, msg bus.InboundMessage) error {
-	entry, err := p.getOrCreate(target)
+	entry, err := p.getOrCreate(ctx, target)
 	if err != nil {
 		return err
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case entry.inbound <- msg:
 		return nil
@@ -162,7 +173,7 @@ func (p *AgentLoopPool) Close() {
 }
 
 func (p *AgentLoopPool) ResolveJobHandler(target LoopTarget) (JobRunner, error) {
-	entry, err := p.getOrCreate(target)
+	entry, err := p.getOrCreate(context.Background(), target)
 	if err != nil {
 		return nil, err
 	}
@@ -207,11 +218,14 @@ func (e *loopEntry) RunJob(ctx context.Context, msg bus.InboundMessage, onProgre
 	return runner.RunJob(ctx, msg, onProgress)
 }
 
-func (p *AgentLoopPool) getOrCreate(target LoopTarget) (*loopEntry, error) {
+func (p *AgentLoopPool) getOrCreate(ctx context.Context, target LoopTarget) (*loopEntry, error) {
 	target = target.normalized()
 	key := target.key()
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
@@ -221,88 +235,88 @@ func (p *AgentLoopPool) getOrCreate(target LoopTarget) (*loopEntry, error) {
 			p.mu.Unlock()
 			return e, nil
 		}
-		if inflight, ok := p.creating[key]; ok {
-			done := inflight.done
-			p.mu.Unlock()
-			<-done
+		inflight, ok := p.creating[key]
+		if !ok {
+			inflight = &inflightCreation{done: make(chan struct{})}
+			p.creating[key] = inflight
+			go p.create(target, key, inflight)
+		}
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-inflight.done:
 			if inflight.err != nil {
 				return nil, inflight.err
 			}
-			continue
 		}
+	}
+}
 
-		inflight := &inflightCreation{done: make(chan struct{})}
-		p.creating[key] = inflight
-		p.mu.Unlock()
-
-		var (
-			handler    inboundHandler
-			factoryErr error
-			panicValue any
-		)
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					panicValue = r
-					factoryErr = fmt.Errorf("agent loop factory panicked: %v", r)
-				}
-			}()
-			handler, factoryErr = p.factory(target)
+func (p *AgentLoopPool) create(target LoopTarget, key string, inflight *inflightCreation) {
+	var (
+		handler    inboundHandler
+		factoryErr error
+	)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				factoryErr = fmt.Errorf("agent loop factory panicked: %v", r)
+			}
 		}()
-		var (
-			entry       *loopEntry
-			workerCtx   context.Context
-			startWorker bool
-		)
-		if factoryErr == nil {
-			var cancel context.CancelFunc
-			workerCtx, cancel = context.WithCancel(context.Background())
-			entry = &loopEntry{
-				handler: handler,
-				inbound: make(chan bus.InboundMessage, 64),
-				cancel:  cancel,
-			}
+		handler, factoryErr = p.factory(target)
+	}()
+	var (
+		entry       *loopEntry
+		workerCtx   context.Context
+		startWorker bool
+	)
+	if factoryErr == nil {
+		var cancel context.CancelFunc
+		workerCtx, cancel = context.WithCancel(context.Background())
+		entry = &loopEntry{
+			handler: handler,
+			inbound: make(chan bus.InboundMessage, 64),
+			cancel:  cancel,
 		}
+	}
 
-		p.mu.Lock()
-		if factoryErr == nil && p.closed {
-			factoryErr = fmt.Errorf("agent loop pool is closed")
+	p.mu.Lock()
+	if factoryErr == nil && p.closed {
+		factoryErr = fmt.Errorf("agent loop pool is closed")
+	}
+	if factoryErr == nil {
+		p.loops[key] = entry
+		p.wg.Add(1)
+		inflight.entry = entry
+		startWorker = true
+	} else {
+		inflight.err = factoryErr
+		if entry != nil {
+			entry.cancel()
 		}
-		if factoryErr == nil {
-			p.loops[key] = entry
-			p.wg.Add(1)
-			inflight.entry = entry
-			startWorker = true
-		} else {
-			inflight.err = factoryErr
-			if entry != nil {
-				entry.cancel()
-			}
-		}
-		delete(p.creating, key)
-		close(inflight.done)
-		p.mu.Unlock()
+	}
+	delete(p.creating, key)
+	close(inflight.done)
+	p.mu.Unlock()
 
-		if panicValue != nil {
-			panic(panicValue)
+	if factoryErr != nil {
+		if stopper, ok := handler.(interface{ Stop() }); ok {
+			stopper.Stop()
 		}
-		if factoryErr != nil {
-			return nil, factoryErr
-		}
-		if startWorker {
-			go func() {
-				defer p.wg.Done()
-				for {
-					select {
-					case <-workerCtx.Done():
-						return
-					case msg := <-entry.inbound:
-						entry.HandleInbound(workerCtx, msg)
-					}
+	}
+	if startWorker {
+		go func() {
+			defer p.wg.Done()
+			for {
+				select {
+				case <-workerCtx.Done():
+					return
+				case msg := <-entry.inbound:
+					entry.HandleInbound(workerCtx, msg)
 				}
-			}()
-		}
-		return entry, nil
+			}
+		}()
 	}
 }
 

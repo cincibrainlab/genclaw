@@ -542,6 +542,13 @@ func openAIFamilyModel(model string) bool {
 		strings.HasPrefix(lower, "openai/")
 }
 
+func (al *AgentLoop) InitializationError() error {
+	if err := al.sessions.LoadError(); err != nil {
+		return fmt.Errorf("session initialization: %w", err)
+	}
+	return nil
+}
+
 func (al *AgentLoop) Run(ctx context.Context) error {
 	if err := al.sessions.LoadError(); err != nil {
 		return fmt.Errorf("session initialization: %w", err)
