@@ -9,7 +9,7 @@ DM-only production solution; do not use a shared administrator credential.
 
 The prototype accepts an endpoint and an HTTP client from its caller, performs
 MCP initialization, paginated tool discovery, and structured tool calls. An
-per-job bridge can request a credential from the experimental connector and
+per-execution bridge can request a credential from the experimental connector and
 send it to an MCP server when explicitly enabled.
 No endpoint or credential defaults are defined. Do not reuse its session across
 users or concurrent jobs.
@@ -45,9 +45,9 @@ non-secret paths (replace the example paths with actual private local paths):
 }
 ```
 
-The connector must already be running from stack #13 at `66ef7c5` or later with
-dynamic admission enabled, an independently generated control key, configured
-introspection and an explicitly linked test user. The control-key file must
+The connector must run the matching direct authenticated sender interface with
+an independently generated control key, configured introspection and an
+explicitly linked test user. The control-key file must
 contain the same key, be owner-only and regular, and live in an owner-only
 directory; the socket and its directory must also be owner-only. Do not put the
 key in configuration, model prompts, command arguments or logs. An existing
@@ -56,9 +56,12 @@ Equivalent optional environment variables are
 `PICOCLAW_TOOLS_NATIVE_MCP_ENABLED`, `PICOCLAW_TOOLS_NATIVE_MCP_ENDPOINT`,
 `PICOCLAW_TOOLS_NATIVE_MCP_CONNECTOR_SOCKET`, and
 `PICOCLAW_TOOLS_NATIVE_MCP_CONTROL_KEY_FILE`; none contains a secret value.
-Use only the disposable, OAuth-only, no-static-token MCP endpoint. The tool
-probes for a 401 without credentials before admission, which is necessary but
-does not prove the server cannot fall back to a static credential.
+For local mode, create an owner-only regular file named by appending
+`.mcp-endpoint` to `control_key_file`, containing the exact operator-trusted
+loopback MCP URL. Missing or mismatched pins fail closed. This pins an address,
+not the identity of its listening process; same-UID and listener impersonation
+remain unresolved. A 401 probe does not prove server identity or absence of
+static-token fallback. Use only the disposable OAuth-only MCP endpoint.
 
 For a separate non-admin test bot, add the following to the same config using
 the operator-confirmed Fluxer compatibility origin and a single test user:
@@ -94,8 +97,14 @@ No live connection or message was made by this change. After the owner
 authorizes a test connection and confirms the separate bot and endpoint,
 only a one-to-one DM with the configured user is permitted.
 After that gate, an authenticated personal bot DM can invoke the tool; omit
-`tool` to discover names, or provide `tool` and an `arguments` object to call
-one. `project_read` and `create_or_update_file` are blocked. Unknown tools,
+`tool` to discover names, provide `tool` without `arguments` to inspect its
+advertised description and input schema, or provide both to call it. Large
+metadata is returned in UTF-8 chunks with `next_offset` and `sha256`; supply
+the next offset as a decimal string and the original digest as
+`metadata_sha256` to continue. Changed metadata fails closed. Operation results
+over 4,000 bytes are rejected rather than truncated.
+`project_read` and local file uploads are blocked; inline file writes are
+enabled in local mode. Other advertised operations are not allowlisted. Unknown tools,
 missing identity, non-DMs, unavailable keys, and connector errors fail closed.
 Responses larger than 4,000 bytes are rejected without returning partial data;
 future work must integrate safe response-file handling for larger results.
@@ -114,27 +123,27 @@ future work must integrate safe response-file handling for larger results.
   Confirm how the connector provides an authenticated HTTP client without
   exposing tokens to model context, process arguments, hooks, or logs.
 - The experimental connector provides owner-only Unix socket
-  `POST /v1/access-token` with an opaque per-job bearer capability and no
-  identity field. The connector's dynamic job control API in stack commit
-  `66ef7c5` issues capabilities for an attested user and personal-DM job and
-  tombstones cancelled job IDs even when cancellation precedes admission.
+  `POST /v1/access-token` with a private caller key and the trusted execution's
+  sender ID and personal-DM assertion. It does not independently authenticate
+  the sender; only the trusted launcher may select it.
   The connector also requires a confidential-client secret for introspection
   and checks the exact stored scope at token release, not throughout the
-  lifetime of a released token. Its current allowlist supports `read:user`
-  and `read:user read:repository`. Do not mint capabilities in the model, accept
-  raw sender IDs as proof, bypass introspection, or assume this is production
-  least privilege. The per-job bridge obtains a token through
-  this socket for each MCP HTTP request and supplies it as a bearer token. An
-  launcher admits a random job ID using per-job sender/DM
-  evidence, a private control key, and a bounded expiry, then cancel it on
-  return or cancellation. Cancellation supplies the original expiry and any
-  failure is reported as unconfirmed. The prototype tool reads a
+  lifetime of a released token. Non-local bindings allow `read:user` or
+  `read:user read:repository`; manual loopback-only bindings additionally
+  allow `read:user write:repository` across the linked user's accessible
+  repositories, not just one repository. Do not accept model-selected sender IDs as
+  proof, bypass introspection, or assume this is production least privilege.
+  The per-execution bridge obtains a token through
+  this socket for each MCP HTTP request and supplies it as a bearer token.
+  A changed token invalidates that MCP session before the new token is sent;
+  a later execution starts a fresh session. Request cancellation propagates to
+  connector introspection. The tool reads a
   supplied control-key file from an owner-only directory and owner-only
   regular file.
   The owner accepts same-UID callers as trusted **for the local prototype only**:
-  a process with the socket owner's privileges can use or inspect capabilities.
-  This is not a production security guarantee. Unconfirmed cancellation may
-  leave a binding until expiry; connector restart clears in-memory state.
+  a process with the socket owner's privileges can use or inspect credentials.
+  This is not a production security guarantee. A token already delivered or
+  buffered cannot be recalled through request cancellation.
 - Local MCP server source accepts request bearer tokens and disables a static
   token in its OAuth mode. The owner reports a disposable OAuth-only endpoint
   at `http://127.0.0.1:13102/mcp` rejects missing and invalid bearers; that
@@ -144,12 +153,12 @@ future work must integrate safe response-file handling for larger results.
   The bridge accepts HTTPS or literal loopback HTTP only, rejects redirects,
   and blocks responses containing the current access token in raw or
   JSON-decoded form. This is not a complete defense against a malicious server
-  encoding or transforming a credential. Endpoint identity, token handling,
+  encoding or transforming a credential or echoing a token learned during an
+  earlier session. Endpoint identity, token handling,
   and complete response/log redaction remain unverified.
 - The prototype tool discovers operations and rejects undiscovered calls.
-  It deliberately blocks `project_read` and `create_or_update_file` pending
-  preservation of pagination and upload safeguards; full #62 coverage remains
-  incomplete. Server operators control advertised operations.
+  It blocks `project_read` and local uploads; local inline writes and other
+  advertised operations remain available. Server operators control inventory.
 - Preserve project-list pagination and incomplete-result protection, bounded
   timeouts/cancellation, safe local uploads, log redaction, and conservative
   reconciliation guidance for all potentially mutating operations. Agent
@@ -157,9 +166,9 @@ future work must integrate safe response-file handling for larger results.
   hook and session exposure still needs review; write confirmation remains an
   unresolved separate concern. The prototype does not implement these gates.
 - Confirm MCP protocol version and transport with the actual connector. The
-  prototype only accepts JSON responses for protocol version 2025-03-26; it
-  does not support SSE responses, resumability, or session shutdown. It is not
-  concurrency-safe and requires a per-job timeout supplied by the caller.
+  prototype accepts JSON and bounded SSE responses for version 2025-03-26; it
+  stops at the first matching SSE response and does not support resumability
+  or session shutdown. It is not concurrency-safe and requires a timeout.
 - Verify the Fluxer identity boundary, two-user isolation and permissions,
   credential failure cases, DM-only disclosure, and a disposable local
   AtomicQMS end-to-end flow before deployment. Only an unauthenticated local

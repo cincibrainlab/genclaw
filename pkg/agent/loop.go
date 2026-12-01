@@ -197,7 +197,7 @@ func createToolRegistry(workspace string, restrict bool, cfg *config.Config, msg
 	registry := tools.NewToolRegistry()
 	if cfg.Channels.Discord.LocalDMOnly {
 		if cfg.Tools.NativeMCP.Enabled {
-			registry.Register(tools.NewNativePrototypeTool(cfg.Tools.NativeMCP.Endpoint, cfg.Tools.NativeMCP.ConnectorSocket, cfg.Tools.NativeMCP.ControlKeyFile))
+			registry.Register(tools.NewNativeLocalPrototypeTool(cfg.Tools.NativeMCP.Endpoint, cfg.Tools.NativeMCP.ConnectorSocket, cfg.Tools.NativeMCP.ControlKeyFile))
 		}
 		if profile.isSideLane() {
 			return registry.Filtered(tools.ReadOnlyCompatibleTool)

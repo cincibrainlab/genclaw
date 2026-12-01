@@ -105,11 +105,11 @@ func NewDiscordChannel(cfg config.DiscordConfig, messageBus *bus.MessageBus) (*D
 		typing:      make(map[string]*typingState),
 		typingEvery: typingInterval,
 		sendMessageFn: func(channelID string, msg bus.OutboundMessage) error {
-			_, err := session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+			_, err := session.ChannelMessageSendComplex(channelID, discordLocalMessageSend(msg, cfg.LocalDMOnly))
 			return err
 		},
 		sendProgressMessageFn: func(channelID string, msg bus.OutboundMessage) (string, error) {
-			sent, err := session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+			sent, err := session.ChannelMessageSendComplex(channelID, discordLocalMessageSend(msg, cfg.LocalDMOnly))
 			if err != nil {
 				return "", err
 			}
@@ -1195,7 +1195,7 @@ func (c *DiscordChannel) sendMessage(channelID string, msg bus.OutboundMessage) 
 	if c.session == nil {
 		return fmt.Errorf("discord session is nil")
 	}
-	_, err := c.session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+	_, err := c.session.ChannelMessageSendComplex(channelID, discordLocalMessageSend(msg, c.config.LocalDMOnly))
 	return err
 }
 
@@ -1215,7 +1215,7 @@ func (c *DiscordChannel) sendProgressMessage(channelID string, msg bus.OutboundM
 		}
 		return "", nil
 	}
-	sent, err := c.session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+	sent, err := c.session.ChannelMessageSendComplex(channelID, discordLocalMessageSend(msg, c.config.LocalDMOnly))
 	if err != nil {
 		return "", err
 	}
@@ -1257,6 +1257,14 @@ func discordMessageSend(msg bus.OutboundMessage) *discordgo.MessageSend {
 		send.Content = ""
 	}
 	send.Embeds = discordEmbeds(msg.Embeds)
+	return send
+}
+
+func discordLocalMessageSend(msg bus.OutboundMessage, local bool) *discordgo.MessageSend {
+	send := discordMessageSend(msg)
+	if local && send.Embeds == nil {
+		send.Embeds = []*discordgo.MessageEmbed{}
+	}
 	return send
 }
 

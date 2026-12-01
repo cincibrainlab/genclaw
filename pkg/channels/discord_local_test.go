@@ -3,6 +3,7 @@ package channels
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,12 +38,67 @@ func TestDiscordLocalModeRoutesOnlyToConfiguredAPI(t *testing.T) {
 		t.Fatalf("channel lookup failed: %v", err)
 	}
 	gateway, err := ch.session.Gateway()
-	if err != nil || !strings.HasPrefix(gateway, cfg.GatewayURL) {
+	if err != nil || gateway != cfg.GatewayURL {
 		t.Fatalf("gateway resolution failed: %v", err)
 	}
 	req, _ := http.NewRequest(http.MethodGet, "https://example.com/", nil)
 	if _, err := ch.session.Client.Do(req); err == nil {
 		t.Fatal("unrelated host accepted")
+	}
+}
+
+func TestDiscordLocalModeGatewayIdentifyUsesFluxerFormat(t *testing.T) {
+	cfg := config.DiscordConfig{Token: "test-token", LocalDMOnly: true, LocalUserID: "456", LocalBotID: "789", APIEndpoint: "http://127.0.0.1:1234/", GatewayURL: "ws://127.0.0.1:1234/gateway"}
+	ch, err := NewDiscordChannel(cfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(ch.session.Identify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var identify struct {
+		Token      string            `json:"token"`
+		Properties map[string]string `json:"properties"`
+	}
+	if err := json.Unmarshal(data, &identify); err != nil {
+		t.Fatal(err)
+	}
+	if identify.Token != "test-token" || identify.Properties["os"] == "" || identify.Properties["browser"] == "" {
+		t.Fatal("local gateway identify must use a raw token and modern properties")
+	}
+	if _, ok := identify.Properties["$os"]; ok {
+		t.Fatal("local gateway identify contains legacy properties")
+	}
+	if ch.session.Token != "Bot test-token" {
+		t.Fatal("REST authentication changed")
+	}
+}
+
+func TestDiscordLocalModeSendsValidFluxerMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v9/channels/123":
+			io.WriteString(w, `{"id":"123","type":1,"recipients":[{"id":"456"}]}`)
+		case "/api/v9/channels/123/messages":
+			var data map[string]json.RawMessage
+			if json.NewDecoder(r.Body).Decode(&data) != nil || string(data["embeds"]) == "null" {
+				http.Error(w, "invalid embeds", http.StatusBadRequest)
+				return
+			}
+			io.WriteString(w, `{"id":"1"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	cfg := config.DiscordConfig{Token: "test", LocalDMOnly: true, LocalUserID: "456", LocalBotID: "789", APIEndpoint: server.URL, GatewayURL: "ws" + strings.TrimPrefix(server.URL, "http") + "/gateway"}
+	ch, err := NewDiscordChannel(cfg, bus.NewMessageBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ch.sendMessage("123", bus.OutboundMessage{Content: "hello"}); err != nil {
+		t.Fatalf("local send failed: %v", err)
 	}
 }
 
@@ -227,7 +283,7 @@ func TestDiscordLocalModeChecksEmptyGuildsBeforeGateway(t *testing.T) {
 			w.Write([]byte(`{"id":"789","bot":true}`))
 		case "/api/v9/users/@me/guilds":
 			w.Write([]byte(`[]`))
-		case "/gateway/":
+		case "/gateway":
 			w.WriteHeader(http.StatusBadRequest)
 		default:
 			t.Errorf("unexpected request %q", r.URL.Path)
@@ -244,7 +300,7 @@ func TestDiscordLocalModeChecksEmptyGuildsBeforeGateway(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(order) != 3 || order[0] != "/api/v9/users/@me" || order[1] != "/api/v9/users/@me/guilds" || order[2] != "/gateway/" {
+	if len(order) != 3 || order[0] != "/api/v9/users/@me" || order[1] != "/api/v9/users/@me/guilds" || order[2] != "/gateway" {
 		t.Fatalf("unsafe startup order: %v", order)
 	}
 }

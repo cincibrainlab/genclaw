@@ -5,6 +5,7 @@ package tools
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -38,7 +39,12 @@ func TestNativeConnectorRequiresPersonalDMAndValidCapability(t *testing.T) {
 	var deny atomic.Bool
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls <- struct{}{}
-		if r.Method != "POST" || r.URL.Path != "/v1/access-token" || r.ContentLength != 0 || r.Header.Get("Authorization") != "Bearer "+capability {
+		var body struct {
+			FluxUser   string `json:"flux_user"`
+			PersonalDM bool   `json:"personal_dm"`
+		}
+		if r.Method != "POST" || r.URL.Path != "/v1/access-token" || r.Header.Get("Authorization") != "Bearer "+capability ||
+			json.NewDecoder(r.Body).Decode(&body) != nil || body.FluxUser != "user" || !body.PersonalDM {
 			t.Error("invalid connector request")
 		}
 		if deny.Load() {

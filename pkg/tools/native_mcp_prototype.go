@@ -4,12 +4,14 @@ package tools
 // authentication and trusted Fluxer DM boundary are not yet available.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -111,9 +113,21 @@ func (c *nativeMCPPrototype) request(ctx context.Context, method string, params 
 	if notification {
 		return nil, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20+1))
-	if err != nil || len(data) > 32<<20 {
-		return nil, errors.New("invalid or oversized MCP response; reconcile remote state before retrying a write")
+	var data []byte
+	if media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); media == "text/event-stream" {
+		token := ""
+		if guarded, ok := resp.Body.(*nativeMCPTokenBody); ok {
+			token = guarded.token
+		}
+		data, err = nativeMCPEventResponse(resp.Body, c.nextID, token)
+		if err != nil {
+			return nil, errors.New("invalid MCP event stream; reconcile remote state before retrying a write")
+		}
+	} else {
+		data, err = io.ReadAll(io.LimitReader(resp.Body, 32<<20+1))
+		if err != nil || len(data) > 32<<20 {
+			return nil, errors.New("invalid or oversized MCP response; reconcile remote state before retrying a write")
+		}
 	}
 	var response struct {
 		JSONRPC string          `json:"jsonrpc"`
@@ -128,6 +142,95 @@ func (c *nativeMCPPrototype) request(ctx context.Context, method string, params 
 		c.session = resp.Header.Get("Mcp-Session-Id")
 	}
 	return response.Result, nil
+}
+
+type nativeMCPTokenBody struct {
+	io.ReadCloser
+	token string
+}
+
+// Return the first matching response, even when the server keeps the stream open.
+func nativeMCPEventResponse(body io.Reader, id int, token string) ([]byte, error) {
+	reader := bufio.NewReader(io.LimitReader(body, 32<<20+1))
+	var line, event bytes.Buffer
+	afterCR := false
+	hasData := false
+	consumed := 0
+	if prefix, _ := reader.Peek(3); bytes.Equal(prefix, []byte{0xef, 0xbb, 0xbf}) {
+		_, _ = reader.Discard(3)
+		consumed = 3
+	}
+	for n := consumed; n <= 32<<20; n++ {
+		ch, err := reader.ReadByte()
+		if err != nil {
+			return nil, errors.New("incomplete SSE response")
+		}
+		if n == 32<<20 {
+			return nil, errors.New("oversized SSE response")
+		}
+		if afterCR && ch == '\n' {
+			afterCR = false
+			continue
+		}
+		afterCR = ch == '\r'
+		if ch != '\r' && ch != '\n' {
+			line.WriteByte(ch)
+			continue
+		}
+		value := line.String()
+		line.Reset()
+		if value == "" {
+			if !hasData {
+				continue
+			}
+			data := append([]byte(nil), event.Bytes()...)
+			event.Reset()
+			hasData = false
+			var envelope struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if json.Unmarshal(data, &envelope) != nil ||
+				(envelope.Method != "" && len(envelope.ID) != 0) ||
+				(token != "" && (bytes.Contains(data, []byte(token)) || nativeJSONContainsToken(data, token))) {
+				return nil, errors.New("invalid SSE response")
+			}
+			if string(envelope.ID) == fmt.Sprint(id) {
+				return data, nil
+			}
+			continue
+		}
+		if value[0] == ':' {
+			continue
+		}
+		field, part, _ := strings.Cut(value, ":")
+		if field == "data" {
+			if hasData {
+				event.WriteByte('\n')
+			}
+			event.WriteString(strings.TrimPrefix(part, " "))
+			hasData = true
+		}
+	}
+	return nil, errors.New("oversized SSE response")
+}
+
+// Scan every JSON string token, including duplicate object keys and their values.
+func nativeJSONContainsToken(data []byte, token string) bool {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	for {
+		value, err := decoder.Token()
+		if err == io.EOF {
+			return false
+		}
+		if err != nil {
+			return true
+		}
+		if text, ok := value.(string); ok && strings.Contains(text, token) {
+			return true
+		}
+	}
 }
 
 func (c *nativeMCPPrototype) initialize(ctx context.Context) error {
@@ -150,12 +253,19 @@ func (c *nativeMCPPrototype) initialize(ctx context.Context) error {
 	return err
 }
 
-func (c *nativeMCPPrototype) discover(ctx context.Context) ([]string, error) {
-	var names []string
+type nativeMCPToolDefinition struct {
+	Name string
+	Raw  json.RawMessage
+}
+
+func (c *nativeMCPPrototype) discover(ctx context.Context) ([]nativeMCPToolDefinition, error) {
+	var definitions []nativeMCPToolDefinition
 	cursor := ""
 	seen := map[string]bool{}
 	cursors := map[string]bool{}
-	for {
+	total := 0
+	// ponytail: cap discovery at 64 pages and 32 MiB; stream inventory if larger servers need support.
+	for pageCount := 0; pageCount < 64; pageCount++ {
 		params := map[string]interface{}{}
 		if cursor != "" {
 			params["cursor"] = cursor
@@ -164,24 +274,29 @@ func (c *nativeMCPPrototype) discover(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		total += len(result)
+		if total > 32<<20 {
+			return nil, errors.New("MCP tool inventory too large")
+		}
 		var page struct {
-			Tools []struct {
-				Name string `json:"name"`
-			} `json:"tools"`
-			NextCursor string `json:"nextCursor"`
+			Tools      []json.RawMessage `json:"tools"`
+			NextCursor string            `json:"nextCursor"`
 		}
 		if json.Unmarshal(result, &page) != nil || page.Tools == nil {
 			return nil, errors.New("invalid MCP tool list")
 		}
-		for _, tool := range page.Tools {
-			if tool.Name == "" || seen[tool.Name] {
+		for _, raw := range page.Tools {
+			var tool struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(raw, &tool) != nil || tool.Name == "" || seen[tool.Name] {
 				return nil, errors.New("invalid or duplicate MCP tool name")
 			}
 			seen[tool.Name] = true
-			names = append(names, tool.Name)
+			definitions = append(definitions, nativeMCPToolDefinition{Name: tool.Name, Raw: raw})
 		}
 		if page.NextCursor == "" {
-			return names, nil
+			return definitions, nil
 		}
 		if cursors[page.NextCursor] {
 			return nil, errors.New("repeated MCP discovery cursor")
@@ -189,6 +304,7 @@ func (c *nativeMCPPrototype) discover(ctx context.Context) ([]string, error) {
 		cursors[page.NextCursor] = true
 		cursor = page.NextCursor
 	}
+	return nil, errors.New("too many MCP discovery pages")
 }
 
 func (c *nativeMCPPrototype) call(ctx context.Context, name string, arguments map[string]interface{}) (json.RawMessage, error) {

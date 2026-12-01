@@ -2,10 +2,10 @@
 
 package tools
 
-// This client is not registered or wired to a launcher. A trusted per-job
-// capability and an isolated connector process are prerequisites.
+// This client authenticates the trusted launcher and forwards execution identity.
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -19,13 +19,21 @@ import (
 	"time"
 )
 
-func nativeConnectorToken(ctx context.Context, socket, capability string) (string, error) {
-	fail := errors.New("per-job connector credential unavailable")
-	raw, err := base64.RawURLEncoding.DecodeString(capability)
+func nativeConnectorToken(ctx context.Context, socket, control string) (string, error) {
+	fail := errors.New("connector credential unavailable")
+	raw, err := base64.RawURLEncoding.DecodeString(control)
 	if err != nil || len(raw) < 32 || !filepath.IsAbs(socket) {
 		return "", fail
 	}
 	if err := requireNativePersonalDM(ctx); err != nil {
+		return "", fail
+	}
+	id, ok := SenderIdentityFromContext(ctx)
+	if !ok || id.Channel != "discord" {
+		return "", fail
+	}
+	body, err := json.Marshal(map[string]interface{}{"flux_user": id.RawID, "personal_dm": true})
+	if err != nil {
 		return "", fail
 	}
 	client, err := nativeConnectorClient(socket)
@@ -33,11 +41,12 @@ func nativeConnectorToken(ctx context.Context, socket, capability string) (strin
 		return "", fail
 	}
 	defer client.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/v1/access-token", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/v1/access-token", bytes.NewReader(body))
 	if err != nil {
 		return "", fail
 	}
-	req.Header.Set("Authorization", "Bearer "+capability)
+	req.Header.Set("Authorization", "Bearer "+control)
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fail

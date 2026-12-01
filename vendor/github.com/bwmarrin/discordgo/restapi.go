@@ -2233,7 +2233,7 @@ func (s *Session) Gateway(options ...RequestOption) (gateway string, err error) 
 
 	// Ensure the gateway always has a trailing slash.
 	// MacOS will fail to connect if we add query params without a trailing slash on the base domain.
-	if !strings.HasSuffix(gateway, "/") {
+	if !s.Identify.Properties.Modern && !strings.HasSuffix(gateway, "/") {
 		gateway += "/"
 	}
 

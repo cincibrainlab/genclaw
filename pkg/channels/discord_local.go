@@ -64,6 +64,8 @@ func configureDiscordLocalSession(session *discordgo.Session, cfg config.Discord
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	session.Identify.Properties.Modern = true
+	session.Identify.Token = strings.TrimPrefix(session.Token, "Bot ")
 	session.Client = &http.Client{Transport: discordLocalTransport{base: transport, api: api, gateway: cfg.GatewayURL}, Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return nil

@@ -6,8 +6,9 @@ import "context"
 
 type unsupportedNativeMCP struct{}
 
-func NewNativePrototypeTool(_, _, _ string) Tool { return unsupportedNativeMCP{} }
-func (unsupportedNativeMCP) Name() string        { return "atomicqms_mcp" }
+func NewNativePrototypeTool(_, _, _ string) Tool      { return unsupportedNativeMCP{} }
+func NewNativeLocalPrototypeTool(_, _, _ string) Tool { return unsupportedNativeMCP{} }
+func (unsupportedNativeMCP) Name() string             { return "atomicqms_mcp" }
 func (unsupportedNativeMCP) Description() string {
 	return "Native MCP prototype is unavailable on this platform."
 }

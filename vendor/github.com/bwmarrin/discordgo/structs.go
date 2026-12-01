@@ -2325,6 +2325,19 @@ type IdentifyProperties struct {
 	Device          string `json:"$device"`
 	Referer         string `json:"$referer"`
 	ReferringDomain string `json:"$referring_domain"`
+	Modern          bool   `json:"-"`
+}
+
+func (p IdentifyProperties) MarshalJSON() ([]byte, error) {
+	if p.Modern {
+		return json.Marshal(struct {
+			OS      string `json:"os"`
+			Browser string `json:"browser"`
+			Device  string `json:"device"`
+		}{p.OS, p.Browser, p.Device})
+	}
+	type legacy IdentifyProperties
+	return json.Marshal(legacy(p))
 }
 
 // StageInstance holds information about a live stage.
