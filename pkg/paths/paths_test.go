@@ -6,6 +6,31 @@ import (
 	"testing"
 )
 
+func TestLegacyRuntimePaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", "")
+	legacy := filepath.Join(home, ".picoclaw")
+	SetLegacyRuntime(true)
+	t.Cleanup(func() { SetLegacyRuntime(false) })
+	workspace := filepath.Join(legacy, "workspace")
+	if ConfigPath() != filepath.Join(legacy, "config.json") || AuthPath() != filepath.Join(legacy, "auth.json") || DefaultWorkspace() != workspace || WorkspaceStateDir(workspace) != workspace {
+		t.Fatalf("incorrect legacy paths: %q %q %q %q", ConfigPath(), AuthPath(), DefaultWorkspace(), WorkspaceStateDir(workspace))
+	}
+	if err := ValidateHomes(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateWorkspace(workspace); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	if UserHome() != filepath.Join(home, "visible") || StateHome() != filepath.Join(home, "state") {
+		t.Fatalf("overrides ignored: %q %q", UserHome(), StateHome())
+	}
+}
+
 func TestGenClawRootDefaults(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

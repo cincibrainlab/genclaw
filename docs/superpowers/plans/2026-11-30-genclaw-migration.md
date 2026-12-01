@@ -1,10 +1,17 @@
 # GenClaw Filesystem Migration Implementation Plan
 
+## Owner-approved revision (supersedes conflicting steps below)
+
+1. Trace all configuration, authentication, workspace and state consumers; implement legacy runtime selection without startup migration, honoring independent overrides.
+2. Add regression-first coverage for GenClaw precedence, legacy runtime paths and notice, fresh installs, overrides, and ignoring SciClaw split roots. Remove the obsolete split-root guard and regression.
+3. Keep `migrate --unify` opt-in and restricted to PicoClaw; retain existing copy, conflict, authentication and backup guarantees. Update user documentation.
+4. Run focused and full verification, review the diff without changing `pkg/session`, and commit. Do not push.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Automatically and safely copy legacy PicoClaw installations into the split GenClaw layout while retaining a manual `sciclaw migrate --unify` entry point.
+**Goal:** Run existing PicoClaw installations in place unless the user explicitly migrates them to the split GenClaw layout with `sciclaw migrate --unify`.
 
-**Architecture:** Build on PR #35's split-root implementation and integrate the useful parts of PR #34 without its destructive directory removal or symlink. One migration function owns detection, copying, config rewrites, conflict reporting, and completion; startup and the explicit command call the same function. Preserve PR #35 as an explicit dependency rather than bringing its unrelated changes into the migration diff.
+**Architecture:** Startup selects GenClaw when its config exists, otherwise PicoClaw if its config exists, otherwise fresh GenClaw. Only the explicit command invokes the existing safe copy engine. Ignore SciClaw split roots. The earlier task descriptions below document the superseded implementation plan.
 
 **Tech Stack:** Go, standard library filesystem and JSON packages, existing `pkg/paths`, `pkg/config`, and `pkg/migrate`.
 
@@ -15,7 +22,7 @@
 - Default visible root `~/genclaw`; default state root `~/.genclaw`; honor independently configured roots and preserve existing override compatibility.
 - Keep originals untouched; never create a legacy-directory symlink or delete the legacy directory.
 - Existing destination files win except newer `auth.json` with a destination backup, and explicit old-path rewrites in a backed-up destination config.
-- Required config and existing credentials failures block normal startup with an actionable diagnostic; optional conflicts are reported during migration.
+- Required config and existing credentials copy failures are reported during manual migration; optional conflicts are also reported there.
 - Retain CLI command compatibility; the primary executable rename is separate issue #79.
 - Do not merge, deploy, or publish a release without separate authorization.
 

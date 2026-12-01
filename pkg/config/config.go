@@ -300,7 +300,7 @@ type ToolsConfig struct {
 
 func DefaultConfig() *Config {
 	workspace := paths.DefaultWorkspace()
-	if os.Getenv("SCICLAW_HOME") == "" {
+	if os.Getenv("SCICLAW_HOME") == "" && !paths.LegacyRuntime() {
 		workspace = "~/genclaw/workspaces/default"
 	}
 	return &Config{

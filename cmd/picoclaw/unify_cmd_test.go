@@ -74,8 +74,8 @@ func TestStartupConfigOnlyWithUnusableVisibleRoot(t *testing.T) {
 	if err != nil || !strings.Contains(out, "Config:") || strings.Contains(out, "Migration failed") {
 		t.Fatalf("startup blocked: %v %s", err, out)
 	}
-	if _, err := os.Stat(filepath.Join(home, "state", "config.json")); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(home, "state", "config.json")); !os.IsNotExist(err) {
+		t.Fatalf("startup migrated config: %v", err)
 	}
 }
 
@@ -92,7 +92,7 @@ func TestEmptyLegacyDirectoryAllowsOnboarding(t *testing.T) {
 	}
 }
 
-func TestLegacyDataWithoutConfigBlocksOnboarding(t *testing.T) {
+func TestLegacyDataWithoutConfigAllowsOnboarding(t *testing.T) {
 	home := t.TempDir()
 	legacy := filepath.Join(home, ".picoclaw")
 	if err := os.Mkdir(legacy, 0700); err != nil {
@@ -101,8 +101,8 @@ func TestLegacyDataWithoutConfigBlocksOnboarding(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(legacy, "auth.json"), []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := runUnifyCommand(t, home, "onboard", "--yes"); err == nil || !strings.Contains(out, "Migration failed") {
-		t.Fatalf("broken installation ignored: %v %s", err, out)
+	if out, err := runUnifyCommand(t, home, "onboard", "--yes"); err != nil {
+		t.Fatalf("fresh onboarding failed: %v %s", err, out)
 	}
 }
 
@@ -144,12 +144,12 @@ func TestUnifyKeepsAgentJSONStdoutClean(t *testing.T) {
 	if !json.Valid(bytes.TrimSpace(stdout.Bytes())) {
 		t.Fatalf("stdout is not JSON: %q; stderr: %s", stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "skipped existing file") {
-		t.Fatalf("missing conflict warning on stderr: %s", stderr.String())
+	if !strings.Contains(stderr.String(), "migrate --unify") {
+		t.Fatalf("missing legacy notice on stderr: %s", stderr.String())
 	}
 }
 
-func TestAgentHelpLikeMessageStillRequiresMigration(t *testing.T) {
+func TestAgentHelpLikeMessageStillLoadsConfig(t *testing.T) {
 	for _, message := range []string{"--help", "-h"} {
 		t.Run(message, func(t *testing.T) {
 			home := t.TempDir()
@@ -160,8 +160,8 @@ func TestAgentHelpLikeMessageStillRequiresMigration(t *testing.T) {
 				t.Fatal(err)
 			}
 			out, err := runUnifyCommand(t, home, "agent", "-m", message)
-			if err == nil || !strings.Contains(out, "Migration failed:") {
-				t.Fatalf("message bypassed migration: %v %s", err, out)
+			if err == nil || !strings.Contains(out, "migrate --unify") {
+				t.Fatalf("invalid config was not reported: %v %s", err, out)
 			}
 		})
 	}
@@ -186,7 +186,7 @@ func TestAgentJSONMigrationFailure(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil || result.Response == "" {
 		t.Fatalf("missing structured failure: %q (%v)", stdout.String(), err)
 	}
-	if !strings.Contains(stderr.String(), "Migration failed:") {
+	if !strings.Contains(stderr.String(), "migrate --unify") {
 		t.Fatalf("missing diagnostic: %s", stderr.String())
 	}
 }
@@ -217,7 +217,7 @@ func runUnifyCommand(t *testing.T, home string, args ...string) (string, error) 
 	return string(output), err
 }
 
-func TestStartupUnifyAndRetry(t *testing.T) {
+func TestStartupDoesNotUnifyAndManualUnifyWorks(t *testing.T) {
 	home := t.TempDir()
 	legacy := filepath.Join(home, ".picoclaw")
 	if err := os.MkdirAll(legacy, 0700); err != nil {
@@ -228,8 +228,8 @@ func TestStartupUnifyAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := runUnifyCommand(t, home, "version")
-	if err == nil || !strings.Contains(out, "Fix") {
-		t.Fatalf("invalid config must block with recovery instruction: %v %s", err, out)
+	if err != nil || !strings.Contains(out, "migrate --unify") {
+		t.Fatalf("version should not migrate: %v %s", err, out)
 	}
 	if _, err := runUnifyCommand(t, home, "migrate", "--help"); err != nil {
 		t.Fatalf("help blocked: %v", err)
@@ -240,8 +240,11 @@ func TestStartupUnifyAndRetry(t *testing.T) {
 	if out, err = runUnifyCommand(t, home, "status"); err != nil || !strings.Contains(out, "Config:") || strings.Contains(out, "Error loading config") {
 		t.Fatalf("retry failed: %v %s", err, out)
 	}
-	if _, err := os.Stat(filepath.Join(home, "state", "config.json")); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(home, "state", "config.json")); !os.IsNotExist(err) {
+		t.Fatalf("startup migrated config: %v", err)
+	}
+	if out, err = runUnifyCommand(t, home, "migrate", "--unify"); err != nil {
+		t.Fatalf("manual migration failed: %v %s", err, out)
 	}
 	if err := os.WriteFile(filepath.Join(legacy, "later"), []byte("later"), 0600); err != nil {
 		t.Fatal(err)
@@ -251,6 +254,64 @@ func TestStartupUnifyAndRetry(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "state", "later")); !os.IsNotExist(err) {
 		t.Fatalf("migration repeated: %v", err)
+	}
+}
+
+func TestStartupUsesPicoClawWithoutMigrating(t *testing.T) {
+	home := t.TempDir()
+	for path, content := range map[string]string{
+		".picoclaw/config.json":   "{}",
+		".sciclaw/config.json":    "{}",
+		"sciclaw/profile/SOUL.md": "split profile",
+	} {
+		name := filepath.Join(home, path)
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := runUnifyCommand(t, home, "version"); err != nil || !strings.Contains(out, "migrate --unify") {
+		t.Fatalf("startup notice: %v %s", err, out)
+	}
+	for _, path := range []string{"state", "visible"} {
+		if _, err := os.Stat(filepath.Join(home, path)); !os.IsNotExist(err) {
+			t.Errorf("startup created %s: %v", path, err)
+		}
+	}
+}
+
+func TestLegacyStatusAndGenClawPrecedence(t *testing.T) {
+	home := t.TempDir()
+	legacy := filepath.Join(home, ".picoclaw")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func() string {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestUnifyCommandHelper$")
+		cmd.Env = append(os.Environ(), "TEST_UNIFY_COMMAND=1", "HOME="+home, "SCICLAW_HOME=", "TEST_UNIFY_STATE=", `TEST_UNIFY_ARGS=["status"]`)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("status: %v %s", err, out)
+		}
+		return string(out)
+	}
+	if out := run(); !strings.Contains(out, filepath.Join(legacy, "config.json")) || !strings.Contains(out, "migrate --unify") {
+		t.Fatalf("legacy config not selected: %s", out)
+	}
+	gen := filepath.Join(home, ".genclaw")
+	if err := os.MkdirAll(gen, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gen, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(); !strings.Contains(out, filepath.Join(gen, "config.json")) || strings.Contains(out, "migrate --unify") {
+		t.Fatalf("GenClaw config not preferred: %s", out)
 	}
 }
 

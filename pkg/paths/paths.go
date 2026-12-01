@@ -9,15 +9,31 @@ import (
 	"strings"
 )
 
+// legacyRuntime is selected once by the CLI before loading configuration.
+var legacyRuntime bool
+
+func SetLegacyRuntime(enabled bool) { legacyRuntime = enabled }
+
+func LegacyRuntime() bool { return legacyRuntime }
+
 func UserHome() string {
+	if legacyRuntime {
+		return rootFromEnv("SCICLAW_HOME", ".picoclaw")
+	}
 	return rootFromEnv("SCICLAW_HOME", "genclaw")
 }
 
 func StateHome() string {
+	if legacyRuntime {
+		return rootFromEnv("SCICLAW_STATE_HOME", ".picoclaw")
+	}
 	return rootFromEnv("SCICLAW_STATE_HOME", ".genclaw")
 }
 
 func ConfigPath() string {
+	if legacyRuntime {
+		return filepath.Join(rootFromEnv("", ".picoclaw"), "config.json")
+	}
 	return filepath.Join(StateHome(), "config.json")
 }
 
@@ -42,6 +58,9 @@ func AddonsDir() string {
 }
 
 func DefaultWorkspace() string {
+	if legacyRuntime {
+		return filepath.Join(UserHome(), "workspace")
+	}
 	return filepath.Join(UserHome(), "workspaces", "default")
 }
 
@@ -102,6 +121,9 @@ func InteractiveHistoryPath() string {
 }
 
 func WorkspaceStateDir(workspacePath string) string {
+	if legacyRuntime && strings.TrimSpace(os.Getenv("SCICLAW_STATE_HOME")) == "" {
+		return workspacePath
+	}
 	return WorkspaceStateDirForRoots(workspacePath, UserHome(), StateHome())
 }
 
@@ -156,6 +178,19 @@ func EnsureWorkspaceStateDir(workspacePath string) (string, error) {
 func ValidateHomes() error {
 	userHome := UserHome()
 	stateHome := StateHome()
+	if legacyRuntime {
+		// Only the implicit legacy root may overlap or point into PicoClaw.
+		userOverride := strings.TrimSpace(os.Getenv("SCICLAW_HOME")) != ""
+		stateOverride := strings.TrimSpace(os.Getenv("SCICLAW_STATE_HOME")) != ""
+		if (userOverride && IsPicoClawPath(userHome)) || (stateOverride && IsPicoClawPath(stateHome)) {
+			return fmt.Errorf("configured roots must not point into ~/.picoclaw")
+		}
+		if (userOverride || stateOverride) &&
+			(pathsOverlap(userHome, stateHome) || pathsOverlap(resolvePhysicalPath(userHome), resolvePhysicalPath(stateHome))) {
+			return fmt.Errorf("SCICLAW_HOME and SCICLAW_STATE_HOME must be separate, non-nested directories")
+		}
+		return nil
+	}
 	if IsPicoClawPath(userHome) {
 		return fmt.Errorf("SCICLAW_HOME must not be ~/.picoclaw or a directory beneath it")
 	}
@@ -174,6 +209,15 @@ func ValidateHomes() error {
 }
 
 func ValidateWorkspace(workspacePath string) error {
+	if legacyRuntime {
+		if err := ValidateHomes(); err != nil {
+			return err
+		}
+		if strings.TrimSpace(os.Getenv("SCICLAW_STATE_HOME")) != "" && (pathsOverlap(cleanAbsolute(workspacePath), StateHome()) || pathsOverlap(resolvePhysicalPath(workspacePath), resolvePhysicalPath(StateHome()))) {
+			return fmt.Errorf("workspace must not overlap SCICLAW_STATE_HOME: %s", workspacePath)
+		}
+		return nil
+	}
 	if IsPicoClawPath(workspacePath) {
 		return fmt.Errorf("SciClaw workspace must not be ~/.picoclaw or a directory beneath it: %s", workspacePath)
 	}

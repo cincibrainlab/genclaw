@@ -9,6 +9,26 @@ import (
 	"github.com/sipeed/picoclaw/pkg/paths"
 )
 
+func TestArchiveLegacySessionsWithStateOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	workspace := filepath.Join(home, ".picoclaw", "workspace")
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = workspace
+	if err := config.SaveConfig(paths.ConfigPath(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, filepath.Join(workspace, "sessions", "legacy.json"), `{"key":"discord:legacy","messages":[{"role":"user","content":"legacy"}]}`)
+	out := captureStdout(t, func() { archiveDiscordCmd([]string{"list"}) })
+	if !strings.Contains(out, "discord:legacy | messages=1") {
+		t.Fatalf("legacy session missing: %s", out)
+	}
+}
+
 func TestArchiveListsLegacyAndManagedSessions(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -7,11 +7,43 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/paths"
 )
+
+func TestLegacyRuntimeLoadsAndSavesWorkspaceState(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", "")
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	workspace := filepath.Join(home, ".picoclaw", "workspace")
+	stateFile := filepath.Join(workspace, "state", "state.json")
+	if err := os.MkdirAll(filepath.Dir(stateFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stateFile, []byte(`{"last_channel":"legacy"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sm := newTestManager(t, workspace)
+	if got := sm.GetLastChannel(); got != "legacy" {
+		t.Fatalf("legacy state not loaded: %q", got)
+	}
+	if err := sm.SetLastChannel("updated"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(stateFile)
+	if err != nil || !strings.Contains(string(data), "updated") {
+		t.Fatalf("legacy state not saved: %s %v", data, err)
+	}
+}
 
 func newTestManager(t *testing.T, workspace string) *Manager {
 	t.Helper()

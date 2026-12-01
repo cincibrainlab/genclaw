@@ -56,7 +56,7 @@ func archiveDiscordCmd(args []string) {
 	}
 	workspace := cfg.WorkspacePath()
 	var legacy []string
-	if dir := filepath.Join(workspace, "sessions"); paths.ValidateWorkspace(workspace) == nil && !paths.IsPicoClawPath(dir) {
+	if dir := filepath.Join(workspace, "sessions"); paths.ValidateWorkspace(workspace) == nil && (paths.LegacyRuntime() || !paths.IsPicoClawPath(dir)) && filepath.Clean(paths.WorkspaceStateDir(workspace)) != filepath.Clean(workspace) {
 		legacy = append(legacy, dir)
 	}
 	sm := session.NewSessionManager(filepath.Join(paths.WorkspaceStateDir(workspace), "sessions"), legacy...)

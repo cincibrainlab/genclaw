@@ -170,41 +170,17 @@ func main() {
 	}
 
 	command := os.Args[1]
-	if command != "migrate" && command != "doctor" && command != "help" && command != "--help" && command != "-h" &&
-		!isCommandHelp(command, os.Args[2:]) {
+	if command != "migrate" {
+		_, genErr := os.Lstat(paths.ConfigPath())
 		legacy, err := legacyUnifyRoot()
-		if err == nil {
-			var info os.FileInfo
-			info, err = os.Lstat(legacy)
-			if os.IsNotExist(err) {
-				err = nil
-			} else if err == nil {
-				var result *migrate.Result
-				empty := false
-				if info.IsDir() {
-					var entries []os.DirEntry
-					entries, err = os.ReadDir(legacy)
-					empty = err == nil && len(entries) == 0
-				}
-				if err == nil && !empty {
-					result, err = migrate.AutomaticUnify(legacy, paths.UserHome(), paths.StateHome())
-				}
-				if err == nil && result != nil {
-					for _, warning := range result.Warnings {
-						fmt.Fprintln(os.Stderr, "Migration:", warning)
-					}
-				}
+		if os.IsNotExist(genErr) && err == nil {
+			if _, err := os.Lstat(filepath.Join(legacy, "config.json")); err == nil {
+				paths.SetLegacyRuntime(true)
+				fmt.Fprintf(os.Stderr, "Using PicoClaw data; running PicoClaw concurrently may cause conflicts. Run %s migrate --unify to use separate GenClaw directories.\n", invokedCLIName())
 			}
-		}
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Migration failed: %v. Fix the legacy or destination files, then retry; use %s migrate --unify for recovery.\n", err, invokedCLIName())
-			if command == "agent" && agentJSONRequested(os.Args[2:]) {
-				printAgentDirectJSON("", err)
-			}
-			os.Exit(1)
 		}
 	}
-	if shouldOfferConfigHealthRepair(command) && !(command == "agent" && agentJSONRequested(os.Args[2:])) {
+	if !paths.LegacyRuntime() && shouldOfferConfigHealthRepair(command) && !(command == "agent" && agentJSONRequested(os.Args[2:])) {
 		if err := maybeOfferConfigHealthRepair(); err != nil {
 			fmt.Printf("Warning: config health check failed: %v\n", err)
 		}
@@ -1332,21 +1308,6 @@ func legacyUnifyRoot() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
-	}
-	// Until split-root imports are coordinated, never let PicoClaw migration
-	// mask a higher-priority SciClaw installation or record false completion.
-	for _, name := range []string{".sciclaw", "sciclaw"} {
-		root := filepath.Join(home, name)
-		entries, err := os.ReadDir(root)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			return "", fmt.Errorf("cannot inspect legacy SciClaw root %s: %w", root, err)
-		}
-		if len(entries) != 0 {
-			return "", fmt.Errorf("legacy SciClaw data in %s requires coordinated split-root migration; do not move or delete it, retry with a version supporting that migration", root)
-		}
 	}
 	return filepath.Join(home, ".picoclaw"), nil
 }

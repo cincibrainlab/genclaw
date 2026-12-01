@@ -236,6 +236,9 @@ func workspaceSessionPath(workspace, sessionKey string) (string, error) {
 	candidates := []string{
 		filepath.Join(paths.WorkspaceStateDir(workspace), "sessions", sessionKey+".json"),
 	}
+	if paths.LegacyRuntime() {
+		candidates = append(candidates, filepath.Join(workspace, "sessions", sessionKey+".json"))
+	}
 	for _, candidate := range candidates {
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate, nil

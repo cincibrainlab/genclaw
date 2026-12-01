@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -35,6 +36,38 @@ func (m *mockProvider) Chat(ctx context.Context, messages []providers.Message, t
 
 func (m *mockProvider) GetDefaultModel() string {
 	return "mock-model"
+}
+
+func TestLegacyRuntimeAgentReadsExistingSession(t *testing.T) {
+	for _, override := range []bool{false, true} {
+		t.Run(fmt.Sprintf("state_override_%t", override), func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("SCICLAW_HOME", "")
+			state := ""
+			if override {
+				state = filepath.Join(home, "state")
+			}
+			t.Setenv("SCICLAW_STATE_HOME", state)
+			paths.SetLegacyRuntime(true)
+			t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+			workspace := filepath.Join(home, ".picoclaw", "workspace")
+			sessionFile := filepath.Join(workspace, "sessions", "chat.json")
+			if err := os.MkdirAll(filepath.Dir(sessionFile), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sessionFile, []byte(`{"key":"chat","messages":[{"role":"user","content":"old message"}]}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.DefaultConfig()
+			cfg.Agents.Defaults.Workspace = workspace
+			al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
+			defer al.Stop()
+			if got := al.sessions.GetOrCreate("chat").Messages; len(got) != 1 || got[0].Content != "old message" {
+				t.Fatalf("legacy history not loaded: %#v", got)
+			}
+		})
+	}
 }
 
 type diagnosticMockProvider struct {

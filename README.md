@@ -374,9 +374,9 @@ Every IRL command is recorded in the active visible workspace, under `irl/comman
 
 `SCICLAW_HOME` overrides the visible root and `SCICLAW_STATE_HOME` overrides the machine-state root. They must be separate directories outside `~/.picoclaw`.
 
-**Before upgrading, stop older running GenClaw processes and any other writers to the legacy files.** The next launch automatically copies an existing `~/.picoclaw` installation into the two roots. This cannot distinguish a separate PicoClaw installation sharing that directory. The source is left intact. Static symlinks are rejected; active concurrent local tampering is outside the migration's threat model.
+Startup never migrates data. An existing GenClaw config takes precedence; otherwise an existing `~/.picoclaw/config.json` is used with PicoClaw directories, with a warning about conflicts with concurrent PicoClaw use. Fresh installations use GenClaw roots. SciClaw split roots are not imported.
 
-Run `sciclaw migrate --unify` to retry or initiate the copy manually, or add `--dry-run` to validate the source without writing. The dry run does not inspect destination conflicts. Existing ordinary destination files are preserved and conflicts reported; config path rewrites are backed up, and newer legacy credentials replace older destination credentials only after a backup. If required migration fails, fix the reported files or restore the indicated backup and retry. `sciclaw migrate --help` and `sciclaw doctor` remain available for recovery.
+Stop legacy writers and run `sciclaw migrate --unify` to copy PicoClaw data, or add `--dry-run` to validate the source without writing. The dry run does not inspect destination conflicts. Source files are retained; static symlinks are rejected and active concurrent local tampering is outside the threat model. Existing ordinary destination files are preserved and conflicts reported; config path rewrites are backed up, and newer legacy credentials replace older destination credentials only after a backup. If migration fails, fix the reported files or restore the indicated backup and retry.
 
 The separate OpenClaw migration still uses `sciclaw migrate`; its `--picoclaw-home` (or `PICOCLAW_HOME`) must match `SCICLAW_HOME`.
 

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestInvalidSplitConfigCannotBeHiddenByPicoClaw(t *testing.T) {
+func TestSplitSciClawIsIgnored(t *testing.T) {
 	for _, args := range [][]string{{"version"}, {"migrate", "--unify"}, {"migrate", "--unify", "--dry-run"}} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			home := t.TempDir()
@@ -24,11 +24,12 @@ func TestInvalidSplitConfigCannotBeHiddenByPicoClaw(t *testing.T) {
 				}
 			}
 			out, err := runUnifyCommand(t, home, args...)
-			if err == nil || !strings.Contains(out, "SciClaw") {
-				t.Fatalf("invalid higher-priority source must block migration: %v %s", err, out)
+			if err != nil {
+				t.Fatalf("split roots must not block operation: %v %s", err, out)
 			}
-			if _, err := os.Stat(filepath.Join(home, "state")); !os.IsNotExist(err) {
-				t.Fatalf("migration wrote destination despite invalid source: %v", err)
+			data, err := os.ReadFile(filepath.Join(home, ".sciclaw", "config.json"))
+			if err != nil || string(data) != "invalid" {
+				t.Fatalf("split source modified: %q %v", data, err)
 			}
 		})
 	}

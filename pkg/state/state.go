@@ -70,7 +70,7 @@ func NewManager(workspace string) *Manager {
 	var legacy []string
 	if paths.ValidateWorkspace(workspace) == nil {
 		for _, path := range []string{filepath.Join(workspace, "state", "state.json"), filepath.Join(workspace, "state.json")} {
-			if !paths.IsPicoClawPath(path) {
+			if (paths.LegacyRuntime() || !paths.IsPicoClawPath(path)) && filepath.Clean(path) != filepath.Clean(stateFile) {
 				legacy = append(legacy, path)
 			}
 		}

@@ -12,6 +12,26 @@ import (
 	"github.com/sipeed/picoclaw/pkg/session"
 )
 
+func TestWorkspaceSessionPathFindsLegacyWithStateOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	workspace := filepath.Join(home, ".picoclaw", "workspace")
+	want := filepath.Join(workspace, "sessions", "chat.json")
+	if err := os.MkdirAll(filepath.Dir(want), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(want, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := workspaceSessionPath(workspace, "chat"); err != nil || got != want {
+		t.Fatalf("legacy session path: %q %v", got, err)
+	}
+}
+
 func TestInspectPromptBuildsBucketedReport(t *testing.T) {
 	workspace := t.TempDir()
 	shared := t.TempDir()

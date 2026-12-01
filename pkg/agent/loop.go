@@ -383,7 +383,7 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 		workspaceState = securedState
 	}
 	var legacySessions []string
-	if paths.ValidateWorkspace(workspace) == nil && !paths.IsPicoClawPath(filepath.Join(workspace, "sessions")) {
+	if paths.ValidateWorkspace(workspace) == nil && (paths.LegacyRuntime() || !paths.IsPicoClawPath(filepath.Join(workspace, "sessions"))) && filepath.Clean(workspaceState) != filepath.Clean(workspace) {
 		legacySessions = append(legacySessions, filepath.Join(workspace, "sessions"))
 	}
 	sessionsManager := session.NewSessionManager(filepath.Join(workspaceState, "sessions"), legacySessions...)

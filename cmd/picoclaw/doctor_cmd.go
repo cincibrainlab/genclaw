@@ -753,6 +753,9 @@ func checkHostVMChannelConflict(hostCfg *config.Config) doctorCheck {
 }
 
 func checkLayout(cfg *config.Config) doctorCheck {
+	if paths.LegacyRuntime() {
+		return doctorCheck{Name: "home.layout", Status: doctorWarn, Message: "using PicoClaw directories; stop concurrent PicoClaw writers and run sciclaw migrate --unify to separate them"}
+	}
 	if paths.IsPicoClawPath(paths.UserHome()) {
 		return doctorCheck{Name: "home.layout", Status: doctorErr, Message: "SCICLAW_HOME points at a PicoClaw-owned path; relocate SciClaw files manually and use ~/sciclaw"}
 	}
