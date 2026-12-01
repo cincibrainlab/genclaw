@@ -152,7 +152,7 @@ func TestDispatcherDispatchResolved_StagesInboundMediaBeforeJobSubmit(t *testing
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
