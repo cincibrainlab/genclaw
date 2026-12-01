@@ -136,7 +136,11 @@ func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) 
 		source, target = filepath.Clean(source), path.Clean(target)
 		for _, prior := range mounts {
 			if target == prior.target {
-				if source == prior.source {
+				equal, err := dockerSameSource(source, prior.source)
+				if err != nil {
+					return err
+				}
+				if equal {
 					return nil
 				}
 				return fmt.Errorf("container path %s has conflicting sources %s and %s; choose separate workspace or root paths", target, prior.source, source)
@@ -148,7 +152,11 @@ func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) 
 			prefix := strings.TrimSuffix(parent.target, "/") + "/"
 			if strings.HasPrefix(child.target, prefix) {
 				relative := strings.TrimPrefix(child.target, prefix)
-				if filepath.Clean(filepath.Join(parent.source, filepath.FromSlash(relative))) != child.source {
+				equal, err := dockerSameSource(filepath.Join(parent.source, filepath.FromSlash(relative)), child.source)
+				if err != nil {
+					return err
+				}
+				if !equal {
 					return fmt.Errorf("container paths %s and %s overlap with incompatible sources %s and %s; choose separate workspace or root paths", parent.target, child.target, parent.source, child.source)
 				}
 			}
@@ -186,6 +194,53 @@ func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) 
 		}
 	}
 	return append(args, "-p", "8080:8080", image, "gateway"), nil
+}
+
+func dockerSameSource(first, second string) (bool, error) {
+	resolve := func(name string) (string, error) {
+		original := filepath.Clean(name)
+		current := original
+		for {
+			_, err := os.Lstat(current)
+			if err == nil {
+				resolved, err := filepath.EvalSymlinks(current)
+				if err != nil {
+					return "", fmt.Errorf("cannot resolve Docker mount source %s: %w", original, err)
+				}
+				relative, err := filepath.Rel(current, original)
+				if err != nil {
+					return "", fmt.Errorf("cannot resolve Docker mount source %s: %w", original, err)
+				}
+				if relative != "." {
+					resolvedInfo, err := os.Stat(current)
+					if err != nil || !resolvedInfo.IsDir() {
+						if err == nil {
+							err = fmt.Errorf("%s is not a directory", current)
+						}
+						return "", fmt.Errorf("cannot resolve Docker mount source %s: %w", original, err)
+					}
+				}
+				return filepath.Join(resolved, relative), nil
+			}
+			if !os.IsNotExist(err) {
+				return "", fmt.Errorf("cannot inspect Docker mount source %s: %w", original, err)
+			}
+			parent := filepath.Dir(current)
+			if parent == current {
+				return "", fmt.Errorf("cannot resolve Docker mount source %s: %w", original, err)
+			}
+			current = parent
+		}
+	}
+	resolvedFirst, err := resolve(first)
+	if err != nil {
+		return false, err
+	}
+	resolvedSecond, err := resolve(second)
+	if err != nil {
+		return false, err
+	}
+	return resolvedFirst == resolvedSecond, nil
 }
 
 func printDockerHelp() {

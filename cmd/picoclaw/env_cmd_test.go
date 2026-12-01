@@ -182,6 +182,67 @@ func TestDockerGatewayMountTargetCollisions(t *testing.T) {
 	}
 }
 
+func TestDockerGatewayMountSymlinkSources(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	store := filepath.Join(home, "store")
+	if err := os.MkdirAll(filepath.Join(store, "research"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(store, filepath.Join(home, "sciclaw")); err != nil {
+		t.Skip(err)
+	}
+	state := filepath.Join(home, "state")
+	for _, workspace := range []string{"~/sciclaw", "~/sciclaw/research", "~/sciclaw/not-created/child"} {
+		if _, err := dockerGatewayArgs("image", store, state, workspace); err != nil {
+			t.Errorf("equivalent source %s rejected: %v", workspace, err)
+		}
+	}
+	other := filepath.Join(home, "other")
+	if err := os.Mkdir(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dockerGatewayArgs("image", other, state, "~/sciclaw/research"); err == nil {
+		t.Fatal("different physical roots accepted")
+	}
+	if _, err := dockerGatewayArgs("image", other, state, "~/sciclaw/not-created/child"); err == nil {
+		t.Fatal("different missing descendants accepted")
+	}
+	if err := os.Symlink(filepath.Join(home, "missing-target"), filepath.Join(home, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dockerGatewayArgs("image", store, state, "~/dangling", "/root/dangling"); err == nil {
+		t.Fatal("dangling conflicting source accepted")
+	}
+}
+
+func TestDockerGatewayCommandAcceptsSymlinkWorkspace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	for _, name := range []string{"visible/research", "bin", "state"} {
+		if err := os.MkdirAll(filepath.Join(home, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(home, "visible"), filepath.Join(home, "sciclaw")); err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("PATH", filepath.Join(home, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(home, "bin", "docker"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "state", "config.json"), []byte(`{"agents":{"defaults":{"workspace":"~/sciclaw/research"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runUnifyCommand(t, home, "docker", "gateway", "image")
+	want := filepath.Join(home, "sciclaw", "research") + ":/root/sciclaw/research"
+	if err != nil || !strings.Contains(out, want) {
+		t.Fatalf("expected symlink workspace mount %q: %v %s", want, err, out)
+	}
+}
+
 func TestDockerGatewayGeneratedLegacyCommandContainer(t *testing.T) {
 	if os.Getenv("SCICLAW_DOCKER_INTEGRATION") != "1" {
 		t.Skip("set SCICLAW_DOCKER_INTEGRATION=1")
