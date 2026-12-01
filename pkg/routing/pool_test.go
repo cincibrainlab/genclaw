@@ -180,6 +180,132 @@ func (h *fakeHandler) HandleInbound(_ context.Context, msg bus.InboundMessage) {
 	h.received <- msg
 }
 
+// cancelAfterGetOrCreateCtx cancels at Dispatch's post-getOrCreate ctx.Err check.
+type cancelAfterGetOrCreateCtx struct {
+	context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	calls       int
+	cancelOnErr int
+}
+
+func (c *cancelAfterGetOrCreateCtx) Err() error {
+	c.mu.Lock()
+	c.calls++
+	calls := c.calls
+	c.mu.Unlock()
+	if calls >= c.cancelOnErr {
+		c.cancel()
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestDispatchCancellationBeforeEnqueueReleasesUnusedLoop(t *testing.T) {
+	pool := NewAgentLoopPoolWithFactory(func(LoopTarget) (inboundHandler, error) {
+		return &fakeHandler{received: make(chan bus.InboundMessage, 1)}, nil
+	})
+	defer pool.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wrapped := &cancelAfterGetOrCreateCtx{Context: ctx, cancel: cancel, cancelOnErr: 4}
+	target := LoopTarget{Workspace: t.TempDir()}
+	err := pool.Dispatch(wrapped, target, bus.InboundMessage{})
+	if err != context.Canceled {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if got := pool.Size(); got != 0 {
+		t.Fatalf("cancellation before enqueue retained %d unused loops", got)
+	}
+}
+
+func TestFreshCallerDoesNotInheritAbandonedCancellation(t *testing.T) {
+	pool := NewAgentLoopPoolWithFactory(func(LoopTarget) (inboundHandler, error) {
+		return &stoppableRunner{stopped: make(chan struct{})}, nil
+	})
+	defer pool.Close()
+	target := LoopTarget{Workspace: t.TempDir()}
+	target = target.normalized()
+	key := target.key()
+	oldCtx, oldCancel := context.WithCancel(context.Background())
+	oldCancel()
+	inflight := &inflightCreation{done: make(chan struct{}), waiters: make(map[*creationWaiter]struct{})}
+	inflight.waiters[&creationWaiter{ctx: oldCtx}] = struct{}{}
+	pool.mu.Lock()
+	pool.creating[key] = inflight
+	pool.mu.Unlock()
+
+	// Complete abandoned creation; leave the canceled waiter registered before it drains.
+	pool.create(target, key, inflight)
+	if inflight.err != context.Canceled {
+		t.Fatalf("expected abandoned creation to be canceled, got %v", inflight.err)
+	}
+	if _, err := pool.ResolveJobHandler(context.Background(), target); err != nil {
+		t.Fatalf("fresh live caller inherited abandoned cancellation: %v", err)
+	}
+}
+
+func TestPoolBorrowersRetainOnlyAcceptedUse(t *testing.T) {
+	for _, accepted := range []bool{false, true} {
+		t.Run(fmt.Sprint(accepted), func(t *testing.T) {
+			runner := &stoppableRunner{stopped: make(chan struct{})}
+			pool := NewAgentLoopPoolWithFactory(func(LoopTarget) (inboundHandler, error) { return runner, nil })
+			defer pool.Close()
+			target := LoopTarget{Workspace: t.TempDir()}
+			first, err := pool.getOrCreate(context.Background(), target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := pool.getOrCreate(context.Background(), target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool.finishUse(target.key(), first, false)
+			if pool.Size() != 1 {
+				t.Fatal("canceled borrower disposed competing borrower")
+			}
+			select {
+			case <-runner.stopped:
+				t.Fatal("handler stopped with live borrower")
+			default:
+			}
+			pool.finishUse(target.key(), second, accepted)
+			if accepted {
+				if pool.Size() != 1 {
+					t.Fatal("accepted use was not retained")
+				}
+				select {
+				case <-runner.stopped:
+					t.Fatal("accepted handler stopped")
+				default:
+				}
+			} else {
+				if pool.Size() != 0 {
+					t.Fatal("unused handler retained")
+				}
+				select {
+				case <-runner.stopped:
+				default:
+					t.Fatal("unused handler not stopped")
+				}
+			}
+		})
+	}
+}
+
+func TestUnsupportedJobResolutionReleasesUnusedLoop(t *testing.T) {
+	pool := NewAgentLoopPoolWithFactory(func(LoopTarget) (inboundHandler, error) {
+		return &fakeHandler{received: make(chan bus.InboundMessage, 1)}, nil
+	})
+	defer pool.Close()
+	if _, err := pool.ResolveJobHandler(context.Background(), LoopTarget{Workspace: t.TempDir()}); err == nil {
+		t.Fatal("unsupported job handler accepted")
+	}
+	if pool.Size() != 0 {
+		t.Fatal("unsupported job handler retained")
+	}
+}
+
 type blockingJobHandler struct {
 	inboundStarted chan struct{}
 	jobStarted     chan struct{}

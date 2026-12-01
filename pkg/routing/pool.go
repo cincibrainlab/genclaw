@@ -45,10 +45,12 @@ type loopFactory func(target LoopTarget) (inboundHandler, error)
 type jobRunnerFactory func(target LoopTarget) (JobRunner, error)
 
 type loopEntry struct {
-	handler inboundHandler
-	inbound chan bus.InboundMessage
-	cancel  context.CancelFunc
-	runMu   sync.Mutex
+	handler   inboundHandler
+	inbound   chan bus.InboundMessage
+	cancel    context.CancelFunc
+	runMu     sync.Mutex
+	borrowers int
+	accepted  bool
 }
 
 type inflightCreation struct {
@@ -56,7 +58,6 @@ type inflightCreation struct {
 	entry   *loopEntry
 	err     error
 	waiters map[*creationWaiter]struct{}
-	claimed bool
 }
 
 type creationWaiter struct{ ctx context.Context }
@@ -136,18 +137,23 @@ func NewAgentLoopPoolWithFactories(factory loopFactory, sideLane jobRunnerFactor
 }
 
 func (p *AgentLoopPool) Dispatch(ctx context.Context, target LoopTarget, msg bus.InboundMessage) error {
+	target = target.normalized()
+	key := target.key()
 	entry, err := p.getOrCreate(ctx, target)
 	if err != nil {
 		return err
 	}
 
 	if err := ctx.Err(); err != nil {
+		p.finishUse(key, entry, false)
 		return err
 	}
 	select {
 	case entry.inbound <- msg:
+		p.finishUse(key, entry, true)
 		return nil
 	case <-ctx.Done():
+		p.finishUse(key, entry, false)
 		return ctx.Err()
 	}
 }
@@ -180,14 +186,21 @@ func (p *AgentLoopPool) Close() {
 }
 
 func (p *AgentLoopPool) ResolveJobHandler(ctx context.Context, target LoopTarget) (JobRunner, error) {
+	target = target.normalized()
+	key := target.key()
 	entry, err := p.getOrCreate(ctx, target)
 	if err != nil {
 		return nil, err
 	}
-	_, ok := entry.handler.(JobRunner)
-	if !ok {
+	if err := ctx.Err(); err != nil {
+		p.finishUse(key, entry, false)
+		return nil, err
+	}
+	if _, ok := entry.handler.(JobRunner); !ok {
+		p.finishUse(key, entry, false)
 		return nil, fmt.Errorf("agent loop for %s does not support background jobs", target.Workspace)
 	}
+	p.finishUse(key, entry, true)
 	return entry, nil
 }
 
@@ -307,9 +320,7 @@ func (p *AgentLoopPool) getOrCreate(ctx context.Context, target LoopTarget) (*lo
 			return nil, fmt.Errorf("agent loop pool is closed")
 		}
 		if e, ok := p.loops[key]; ok {
-			if inflight := p.creating[key]; inflight != nil {
-				inflight.claimed = true
-			}
+			e.borrowers++
 			p.mu.Unlock()
 			return e, nil
 		}
@@ -338,14 +349,14 @@ func (p *AgentLoopPool) getOrCreate(ctx context.Context, target LoopTarget) (*lo
 		}
 		entry := inflight.entry
 		if err == nil && entry != nil {
-			inflight.claimed = true
+			entry.borrowers++
 		}
 		var abandoned *loopEntry
 		if len(inflight.waiters) == 0 && p.creating[key] == inflight {
 			select {
 			case <-inflight.done:
 				delete(p.creating, key)
-				if !inflight.claimed && entry != nil && p.loops[key] == entry {
+				if entry != nil && !entry.accepted && entry.borrowers == 0 && p.loops[key] == entry {
 					delete(p.loops, key)
 					entry.cancel()
 					abandoned = entry
@@ -364,6 +375,25 @@ func (p *AgentLoopPool) getOrCreate(ctx context.Context, target LoopTarget) (*lo
 		}
 		if entry != nil {
 			return entry, nil
+		}
+	}
+}
+
+func (p *AgentLoopPool) finishUse(key string, entry *loopEntry, accepted bool) {
+	p.mu.Lock()
+	entry.borrowers--
+	entry.accepted = entry.accepted || accepted
+	inflight := p.creating[key]
+	waiting := inflight != nil && inflight.entry == entry && len(inflight.waiters) != 0
+	abandoned := p.loops[key] == entry && !entry.accepted && entry.borrowers == 0 && !waiting
+	if abandoned {
+		delete(p.loops, key)
+		entry.cancel()
+	}
+	p.mu.Unlock()
+	if abandoned {
+		if stopper, ok := entry.handler.(interface{ Stop() }); ok {
+			stopper.Stop()
 		}
 	}
 }
@@ -397,6 +427,7 @@ func (p *AgentLoopPool) create(target LoopTarget, key string, inflight *inflight
 	}
 
 	p.mu.Lock()
+	abandoned := false
 	if factoryErr == nil && p.closed {
 		factoryErr = fmt.Errorf("agent loop pool is closed")
 	}
@@ -410,6 +441,7 @@ func (p *AgentLoopPool) create(target LoopTarget, key string, inflight *inflight
 		}
 		if !interested {
 			factoryErr = context.Canceled
+			abandoned = true
 		}
 	}
 	if factoryErr == nil {
@@ -424,7 +456,7 @@ func (p *AgentLoopPool) create(target LoopTarget, key string, inflight *inflight
 		}
 	}
 	close(inflight.done)
-	if len(inflight.waiters) == 0 {
+	if p.creating[key] == inflight && (len(inflight.waiters) == 0 || abandoned) {
 		delete(p.creating, key)
 	}
 	p.mu.Unlock()
