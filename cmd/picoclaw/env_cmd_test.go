@@ -45,7 +45,10 @@ func TestDockerGatewayLegacyMountsActualWorkspace(t *testing.T) {
 	paths.SetLegacyRuntime(true)
 	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
 	legacy := filepath.Join(home, ".picoclaw")
-	args := dockerGatewayArgs("image", paths.UserHome(), paths.StateHome(), paths.DefaultWorkspace())
+	args, err := dockerGatewayArgs("image", paths.UserHome(), paths.StateHome(), paths.DefaultWorkspace())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, mount := range []string{legacy + ":/root/.picoclaw", visible + ":/root/sciclaw"} {
 		if !slices.Contains(args, mount) {
 			t.Errorf("missing mount %s: %v", mount, args)
@@ -57,7 +60,10 @@ func TestDockerGatewayMountsConfiguredExternalWorkspace(t *testing.T) {
 	home := t.TempDir()
 	workspace := filepath.Join(home, "external")
 	shared := filepath.Join(home, "shared")
-	args := dockerGatewayArgs("image", filepath.Join(home, "visible"), filepath.Join(home, "state"), workspace, shared)
+	args, err := dockerGatewayArgs("image", filepath.Join(home, "visible"), filepath.Join(home, "state"), workspace, shared)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{workspace, shared} {
 		if !slices.Contains(args, path+":"+path) {
 			t.Fatalf("external workspace %s not mounted: %v", path, args)
@@ -92,6 +98,87 @@ func TestDockerGatewayCommandMapsHomeRelativeWorkspaces(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in %s", want, out)
 		}
+	}
+}
+
+func TestDockerGatewayCommandRejectsConflictingRootMount(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	for _, name := range []string{"sciclaw", "bin", "state"} {
+		if err := os.MkdirAll(filepath.Join(home, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", filepath.Join(home, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	marker := filepath.Join(home, "docker-ran")
+	if err := os.WriteFile(filepath.Join(home, "bin", "docker"), []byte("#!/bin/sh\ntouch \"$HOME/docker-ran\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"agents":{"defaults":{"workspace":"~/sciclaw"}}}`
+	if err := os.WriteFile(filepath.Join(home, "state", "config.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runUnifyCommand(t, home, "docker", "gateway", "image")
+	if err == nil || !strings.Contains(out, "/root/sciclaw") {
+		t.Fatalf("expected actionable conflict error: %v %s", err, out)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("docker was invoked: %v", err)
+	}
+}
+
+func TestDockerGatewayMountTargetCollisions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	visible := filepath.Join(home, "visible")
+	state := filepath.Join(home, "state")
+	for _, tc := range []struct {
+		name       string
+		visible    string
+		state      string
+		workspaces []string
+		conflict   bool
+	}{
+		{"visible root same source", filepath.Join(home, "sciclaw"), state, []string{"~/sciclaw"}, false},
+		{"visible root different source", visible, state, []string{"~/sciclaw"}, true},
+		{"state root same source", visible, filepath.Join(home, ".sciclaw"), []string{"~/.sciclaw"}, false},
+		{"state root different source", visible, state, []string{"~/.sciclaw"}, true},
+		{"workspace same source", visible, state, []string{"~/research", "~/research/."}, false},
+		{"workspace different source", visible, state, []string{"~/research", "/root/research"}, true},
+		{"nested same source", visible, state, []string{"~/research", "~/research/sub"}, false},
+		{"nested different source", visible, state, []string{"~/research", "/root/research/sub"}, true},
+		{"nested different source reverse", visible, state, []string{"/root/research/sub", "~/research"}, true},
+		{"nested root same source", filepath.Join(home, "sciclaw"), state, []string{"~/sciclaw/sub"}, false},
+		{"nested root different source", visible, state, []string{"~/sciclaw/sub"}, true},
+		{"prefix is not nesting", visible, state, []string{"~/sciclaw2"}, false},
+		{"root target shadows fixed mounts", visible, state, []string{"~/.."}, true},
+		{"relative workspace cannot be mounted", visible, state, []string{"relative/research"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, err := dockerGatewayArgs("image", tc.visible, tc.state, tc.workspaces...)
+			if tc.conflict {
+				if err == nil || !strings.Contains(err.Error(), "choose separate") {
+					t.Fatalf("expected actionable conflict: %v %#v", err, args)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			targets := map[string]bool{}
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] != "-v" {
+					continue
+				}
+				_, target, ok := strings.Cut(args[i+1], ":")
+				if !ok || targets[target] {
+					t.Fatalf("duplicate or invalid target %q: %#v", target, args)
+				}
+				targets[target] = true
+			}
+		})
 	}
 }
 
@@ -147,7 +234,10 @@ func TestDockerGatewayGeneratedLegacyCommandContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	generated := dockerGatewayArgs("alpine:latest", visible, legacy, cfg.Agents.Defaults.Workspace, cfg.Agents.Defaults.SharedWorkspace, cfg.Routing.Mappings[0].Workspace)
+	generated, err := dockerGatewayArgs("alpine:latest", visible, legacy, cfg.Agents.Defaults.Workspace, cfg.Agents.Defaults.SharedWorkspace, cfg.Routing.Mappings[0].Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	args := []string{}
 	for i := 0; i < len(generated); i++ {
 		switch generated[i] {
@@ -181,7 +271,10 @@ func TestTuiCmdRunsLocalAppTUI(t *testing.T) {
 }
 
 func TestDockerGatewayArgsMountSeparateRoots(t *testing.T) {
-	args := dockerGatewayArgs("example/sciclaw:test", "/host/sciclaw", "/host/.sciclaw", "/host/sciclaw/workspaces/default")
+	args, err := dockerGatewayArgs("example/sciclaw:test", "/host/sciclaw", "/host/.sciclaw", "/host/sciclaw/workspaces/default")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, mount := range []string{
 		"/host/sciclaw:/root/sciclaw",
 		"/host/sciclaw:/host/sciclaw",

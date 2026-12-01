@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -102,17 +103,20 @@ func dockerCmd() {
 			fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
 			os.Exit(1)
 		}
+		workspaces := []string{cfg.Agents.Defaults.Workspace, cfg.Agents.Defaults.SharedWorkspace}
+		for _, mapping := range cfg.Routing.Mappings {
+			workspaces = append(workspaces, strings.TrimSpace(mapping.Workspace))
+		}
+		dockerArgs, err := dockerGatewayArgs(image, userHome, stateHome, workspaces...)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error preparing Docker mounts: %v\n", err)
+			os.Exit(1)
+		}
 		_ = os.MkdirAll(paths.DefaultWorkspace(), 0755)
 		if err := paths.EnsureStateLayout(); err != nil {
 			fmt.Printf("Error preparing machine state: %v\n", err)
 			return
 		}
-
-		workspaces := []string{cfg.Agents.Defaults.Workspace, cfg.Agents.Defaults.SharedWorkspace}
-		for _, mapping := range cfg.Routing.Mappings {
-			workspaces = append(workspaces, strings.TrimSpace(mapping.Workspace))
-		}
-		dockerArgs := dockerGatewayArgs(image, userHome, stateHome, workspaces...)
 		runAndExit("docker", dockerArgs...)
 	default:
 		// passthrough mode: `sciclaw docker <docker-args...>`
@@ -120,34 +124,68 @@ func dockerCmd() {
 	}
 }
 
-func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) []string {
+func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) ([]string, error) {
 	stateTarget := "/root/.sciclaw"
 	if paths.LegacyRuntime() {
 		stateTarget = "/root/.picoclaw"
 	}
-	args := []string{
-		"run", "--rm", "-it",
-		"-v", userHome + ":/root/sciclaw",
-		"-v", stateHome + ":" + stateTarget,
+	args := []string{"run", "--rm", "-it"}
+	type mount struct{ source, target string }
+	var mounts []mount
+	add := func(source, target string) error {
+		source, target = filepath.Clean(source), path.Clean(target)
+		for _, prior := range mounts {
+			if target == prior.target {
+				if source == prior.source {
+					return nil
+				}
+				return fmt.Errorf("container path %s has conflicting sources %s and %s; choose separate workspace or root paths", target, prior.source, source)
+			}
+			parent, child := prior, mount{source, target}
+			if strings.HasPrefix(prior.target, strings.TrimSuffix(target, "/")+"/") {
+				parent, child = child, prior
+			}
+			prefix := strings.TrimSuffix(parent.target, "/") + "/"
+			if strings.HasPrefix(child.target, prefix) {
+				relative := strings.TrimPrefix(child.target, prefix)
+				if filepath.Clean(filepath.Join(parent.source, filepath.FromSlash(relative))) != child.source {
+					return fmt.Errorf("container paths %s and %s overlap with incompatible sources %s and %s; choose separate workspace or root paths", parent.target, child.target, parent.source, child.source)
+				}
+			}
+		}
+		mounts = append(mounts, mount{source, target})
+		args = append(args, "-v", source+":"+target)
+		return nil
+	}
+	if err := add(userHome, "/root/sciclaw"); err != nil {
+		return nil, err
+	}
+	if err := add(stateHome, stateTarget); err != nil {
+		return nil, err
 	}
 	if userHome != "/root/sciclaw" {
-		args = append(args, "-v", userHome+":"+userHome)
+		if err := add(userHome, userHome); err != nil {
+			return nil, err
+		}
 	}
-	seen := map[string]bool{}
 	home, _ := os.UserHomeDir()
 	for _, workspace := range workspaces {
+		if strings.TrimSpace(workspace) == "" {
+			continue
+		}
 		source := expandHomePath(workspace, home)
 		target := workspace
 		if workspace == "~" || strings.HasPrefix(workspace, "~/") {
 			target = expandHomePath(workspace, "/root")
 		}
-		mount := source + ":" + target
-		if filepath.IsAbs(source) && filepath.IsAbs(target) && !seen[mount] {
-			args = append(args, "-v", mount)
-			seen[mount] = true
+		if !filepath.IsAbs(source) || !path.IsAbs(target) {
+			return nil, fmt.Errorf("workspace %q cannot be mounted; choose separate absolute or home-relative workspace paths", workspace)
+		}
+		if err := add(source, target); err != nil {
+			return nil, err
 		}
 	}
-	return append(args, "-p", "8080:8080", image, "gateway")
+	return append(args, "-p", "8080:8080", image, "gateway"), nil
 }
 
 func printDockerHelp() {
