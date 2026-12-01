@@ -23,6 +23,22 @@ type blockingJobHandler struct {
 	release        chan struct{}
 }
 
+type stoppableJobHandler struct {
+	mu   sync.Mutex
+	runs int
+}
+
+func (h *stoppableJobHandler) HandleInbound(context.Context, bus.InboundMessage) {}
+
+func (h *stoppableJobHandler) RunJob(context.Context, bus.InboundMessage, func(phase, detail string)) (string, error) {
+	h.mu.Lock()
+	h.runs++
+	h.mu.Unlock()
+	return "done", nil
+}
+
+func (h *stoppableJobHandler) Stop() {}
+
 func (h *blockingJobHandler) HandleInbound(_ context.Context, _ bus.InboundMessage) {
 	close(h.inboundStarted)
 	<-h.release
@@ -115,6 +131,25 @@ func TestAgentLoopPool_ClosePreventsDispatch(t *testing.T) {
 	err := pool.Dispatch(context.Background(), LoopTarget{Workspace: "/tmp/ws-a"}, bus.InboundMessage{})
 	if err == nil {
 		t.Fatal("expected error after pool close")
+	}
+}
+
+func TestAgentLoopPool_ResolvedEntryRejectsRunAfterClose(t *testing.T) {
+	h := &stoppableJobHandler{}
+	pool := NewAgentLoopPoolWithFactory(func(_ LoopTarget) (inboundHandler, error) { return h, nil })
+	entry, err := pool.ResolveJobHandler(LoopTarget{Workspace: "/tmp/ws-a"})
+	if err != nil {
+		t.Fatalf("ResolveJobHandler: %v", err)
+	}
+	pool.Close()
+	if _, err := entry.RunJob(context.Background(), bus.InboundMessage{}, nil); err == nil {
+		t.Fatal("resolved entry accepted RunJob after pool close")
+	}
+	h.mu.Lock()
+	runs := h.runs
+	h.mu.Unlock()
+	if runs != 0 {
+		t.Fatalf("closed entry ran job %d times", runs)
 	}
 }
 
