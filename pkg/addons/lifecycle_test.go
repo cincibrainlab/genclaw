@@ -1,6 +1,7 @@
 package addons
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,25 @@ type runnerCall struct {
 	Dir    string
 	Script string
 	Env    []string
+}
+
+type failingRegistryStore struct {
+	base    *Store
+	setErr  error
+	setCall int
+	onSet   func()
+}
+
+func (s *failingRegistryStore) Get(name string) (*RegistryEntry, error) {
+	return s.base.Get(name)
+}
+
+func (s *failingRegistryStore) Set(name string, entry *RegistryEntry) error {
+	s.setCall++
+	if s.onSet != nil {
+		s.onSet()
+	}
+	return s.setErr
 }
 
 func (c *captureRunner) Run(ctx context.Context, dir, script string, env []string) ([]byte, error) {
@@ -482,24 +502,42 @@ func TestLifecycle_UpgradeStoreSetFailureRollsBackWorkingTree(t *testing.T) {
 		t.Fatalf("install: %v", err)
 	}
 	prev, _ := l.Store.Get("testaddon")
+	registryBefore, err := os.ReadFile(l.Store.Path())
+	if err != nil {
+		t.Fatalf("read registry before failed upgrade: %v", err)
+	}
 	addonDir := l.AddonDir("testaddon")
 
-	// Force Store.Set to fail during Upgrade by making the directory
-	// that holds registry.json read-only. Save writes to a .tmp sibling
-	// and then os.Rename's it; the rename returns EACCES/EPERM on a
-	// read-only parent.
-	registryDir := filepath.Dir(l.Store.Path())
-	if err := os.Chmod(registryDir, 0o555); err != nil {
-		t.Fatalf("chmod ro: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(registryDir, 0o755) })
+	injected := errors.New("injected registry save failure")
+	var headAtSet string
+	failingStore := &failingRegistryStore{base: l.Store, setErr: injected, onSet: func() {
+		headAtSet = strings.TrimSpace(string(mustRunGit(t, addonDir, "rev-parse", "HEAD")))
+	}}
+	l.registry = failingStore
 
-	_, err := l.Upgrade(context.Background(), "testaddon", NewVersionRef("v0.2.0"))
-	if err == nil {
-		t.Fatal("expected upgrade to return error when Store.Set fails")
+	_, err = l.Upgrade(context.Background(), "testaddon", NewVersionRef("v0.2.0"))
+	if !errors.Is(err, injected) {
+		t.Fatalf("expected injected Store.Set error, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "saving registry") {
 		t.Errorf("error should mention saving registry, got %v", err)
+	}
+	if failingStore.setCall != 1 {
+		t.Fatalf("registry Set calls = %d, want exactly 1", failingStore.setCall)
+	}
+	if headAtSet != headOf(t, seed) {
+		t.Fatalf("HEAD at injected Set = %s, want upgraded commit %s", headAtSet, headOf(t, seed))
+	}
+	runner.mu.Lock()
+	checkoutCount := 0
+	for _, call := range runner.calls {
+		if strings.HasPrefix(call.Script, "git checkout -q ") {
+			checkoutCount++
+		}
+	}
+	runner.mu.Unlock()
+	if checkoutCount < 2 {
+		t.Fatalf("checkout calls = %d, want upgrade checkout plus rollback", checkoutCount)
 	}
 	// The critical assertion: the working tree has been reverted to the
 	// previous commit, so disk state and registry agree.
@@ -511,6 +549,51 @@ func TestLifecycle_UpgradeStoreSetFailureRollsBackWorkingTree(t *testing.T) {
 	head := strings.TrimSpace(string(out))
 	if head != prev.InstalledCommit {
 		t.Errorf("working tree at %s after failed upgrade, want rollback to %s", head, prev.InstalledCommit)
+	}
+	stored, gerr := l.Store.Get("testaddon")
+	if gerr != nil || stored == nil || stored.InstalledCommit != prev.InstalledCommit {
+		t.Fatalf("registry changed after failed save: entry=%+v err=%v", stored, gerr)
+	}
+	registryAfter, rerr := os.ReadFile(l.Store.Path())
+	if rerr != nil {
+		t.Fatalf("read registry after failed upgrade: %v", rerr)
+	}
+	if !bytes.Equal(registryAfter, registryBefore) {
+		t.Errorf("registry bytes changed after failed save")
+	}
+}
+
+func mustRunGit(t *testing.T, dir string, args ...string) []byte {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
+	}
+	return out
+}
+
+func TestLifecycle_UpgradeStoreSetAndRollbackFailureReportsBoth(t *testing.T) {
+	seed := lifecycleRepo(t)
+	runner := &captureRunner{}
+	l := newTestLifecycle(t, runner)
+	l.Clone = fakeClone(seed)
+	if _, err := l.Install(context.Background(), InstallOptions{Source: "https://example.com/testaddon", Ref: NewVersionRef("v0.1.0")}); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	prev, _ := l.Store.Get("testaddon")
+	injected := errors.New("injected registry save failure")
+	l.registry = &failingRegistryStore{base: l.Store, setErr: injected}
+	runner.failIf = func(_ string, script string) error {
+		if script == "git checkout -q "+prev.InstalledCommit {
+			return errors.New("injected rollback failure")
+		}
+		return nil
+	}
+	_, err := l.Upgrade(context.Background(), "testaddon", NewVersionRef("v0.2.0"))
+	if !errors.Is(err, injected) || !strings.Contains(err.Error(), "ALSO FAILED") || !strings.Contains(err.Error(), "injected rollback failure") {
+		t.Fatalf("expected save and rollback errors, got %v", err)
 	}
 }
 
