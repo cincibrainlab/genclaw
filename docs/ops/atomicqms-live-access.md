@@ -31,6 +31,9 @@ Ordinary queued jobs carry the original gateway identity into scoped progress
 and final replies. This identity is deliberately omitted from persisted JSON;
 recovered jobs cannot act until they have a new trusted scope. Standalone
 unscoped progress or message requests are denied.
+Protected routing skips local attachment staging and treats legacy `status`,
+`cancel`, and `force` text as ordinary queued messages subject to the agent's
+live check; authorized ingress audio transcription remains available.
 
 The protected Discord HTTP transport checks again after DiscordGo's bucket
 waits and on every retry. Only scoped message sends/edits and startup metadata

@@ -25,6 +25,11 @@ func prepareInboundMedia(ctx context.Context, workspace string, msg *bus.Inbound
 	if msg == nil || strings.TrimSpace(workspace) == "" || len(msg.Media) == 0 {
 		return nil
 	}
+	// AtomicQMS workspace identity does not authorize the legacy local target.
+	// Protected turns use no staged files; ingress transcription is separate.
+	if workspaceAccessProtected(*msg) {
+		return nil
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
