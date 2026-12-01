@@ -17,7 +17,7 @@ Review the local change that makes `pkg/addons` upgrade rollback-failure coverag
 
 - Focused rollback tests: passed with `-count=10`.
 - Full addon race run: previously passed in this worktree; a later rerun was blocked by the managed macOS sandbox denying Unix-socket binds (`operation not permitted`), an environmental failure unrelated to this change.
-- Full ordinary/vet/build verification: run from the exact base worktree; record final results with the commit snapshot before approval.
+- Full ordinary/vet/build verification: passed from the implementation worktree with approved socket permissions: `go test -p 2 ./... -timeout 180s` exit 0, `go vet ./...` exit 0, `go build ./...` exit 0, and `git diff --check` exit 0 (macOS Go 1.27.4).
 - No sleeps, skips, dependency changes, global flags, chmod assumptions, or publication actions.
 
 ## Review boundaries
