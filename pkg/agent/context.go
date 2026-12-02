@@ -56,6 +56,14 @@ func defaultSharedWorkspaceDir() string {
 	return paths.DefaultWorkspace()
 }
 
+func effectiveSharedWorkspace(sharedWorkspace string) string {
+	sharedWorkspace = strings.TrimSpace(sharedWorkspace)
+	if sharedWorkspace == "" {
+		return defaultSharedWorkspaceDir()
+	}
+	return sharedWorkspace
+}
+
 func resolveGlobalSkillsDir(sharedWorkspace string) string {
 	if strings.TrimSpace(sharedWorkspace) != "" && filepath.Clean(sharedWorkspace) != filepath.Clean(paths.DefaultWorkspace()) {
 		return filepath.Join(sharedWorkspace, "skills")
@@ -91,9 +99,7 @@ func NewContextBuilder(workspace string, sharedWorkspace ...string) *ContextBuil
 	if len(sharedWorkspace) > 0 {
 		sharedRoot = strings.TrimSpace(sharedWorkspace[0])
 	}
-	if sharedRoot == "" {
-		sharedRoot = defaultSharedWorkspaceDir()
-	}
+	sharedRoot = effectiveSharedWorkspace(sharedRoot)
 	globalSkillsDir := resolveGlobalSkillsDir(sharedRoot)
 
 	return &ContextBuilder{
@@ -258,6 +264,16 @@ The following skills extend your capabilities. To use a skill, follow its inline
 	return strings.Join(parts, "\n\n---\n\n")
 }
 
+func bootstrapCandidates(workspace, sharedWorkspace, filename string) []string {
+	primaryWorkspace := filepath.Clean(workspace)
+	fallbackWorkspace := filepath.Clean(sharedWorkspace)
+	candidates := []string{filepath.Join(primaryWorkspace, filename), filepath.Join(paths.ProfileDir(), filename)}
+	if fallbackWorkspace != "" && fallbackWorkspace != "." && fallbackWorkspace != primaryWorkspace {
+		candidates = append(candidates, filepath.Join(fallbackWorkspace, filename))
+	}
+	return candidates
+}
+
 func (cb *ContextBuilder) LoadBootstrapFiles() string {
 	bootstrapFiles := []string{
 		"AGENTS.md",
@@ -268,18 +284,9 @@ func (cb *ContextBuilder) LoadBootstrapFiles() string {
 		"TOOLS.md",
 	}
 
-	profileDir := paths.ProfileDir()
-	primaryWorkspace := filepath.Clean(cb.workspace)
-	fallbackWorkspace := filepath.Clean(cb.sharedWorkspace)
-
 	var result strings.Builder
 	for _, filename := range bootstrapFiles {
-		candidates := []string{filepath.Join(primaryWorkspace, filename), filepath.Join(profileDir, filename)}
-		if fallbackWorkspace != "" && fallbackWorkspace != "." && fallbackWorkspace != primaryWorkspace {
-			candidates = append(candidates, filepath.Join(fallbackWorkspace, filename))
-		}
-
-		for _, filePath := range candidates {
+		for _, filePath := range bootstrapCandidates(cb.workspace, cb.sharedWorkspace, filename) {
 			if data, err := os.ReadFile(filePath); err == nil {
 				result.WriteString(fmt.Sprintf("## %s\n\n%s\n\n", filename, string(data)))
 				break

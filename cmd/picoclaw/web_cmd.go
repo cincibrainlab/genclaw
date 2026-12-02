@@ -1786,6 +1786,26 @@ func systemFilePath(workspace, relativePath string) string {
 	return filepath.Join(paths.ProfileDir(), relativePath)
 }
 
+func systemFileOverride(workspace, relativePath string) string {
+	if relativePath == "memory/MEMORY.md" {
+		return ""
+	}
+	local := filepath.Join(workspace, relativePath)
+	global := systemFilePath(workspace, relativePath)
+	if local == global {
+		return ""
+	}
+	if _, err := os.ReadFile(local); err != nil {
+		return ""
+	}
+	localInfo, localErr := os.Stat(local)
+	globalInfo, globalErr := os.Stat(global)
+	if localErr == nil && globalErr == nil && os.SameFile(localInfo, globalInfo) {
+		return ""
+	}
+	return local
+}
+
 type workspaceFileInfo struct {
 	Name            string `json:"name"`
 	RelativePath    string `json:"relativePath"`
@@ -2043,6 +2063,10 @@ func (s *webServer) handleSystemAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if override := systemFileOverride(body.Workspace, body.Path); override != "" {
+			jsonErr(w, "workspace override at "+override+" takes precedence; reconcile or remove it before editing the global profile file", http.StatusConflict)
+			return
+		}
 		abs := systemFilePath(body.Workspace, body.Path)
 		// Ensure parent directory exists (for memory/MEMORY.md).
 		if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
@@ -2088,6 +2112,10 @@ func (s *webServer) handleSystemAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if override := systemFileOverride(body.Workspace, body.Path); override != "" {
+			jsonErr(w, "workspace override at "+override+" takes precedence; reconcile or remove it before resetting the global profile file", http.StatusConflict)
+			return
+		}
 		templates, err := workspacetpl.Load()
 		if err != nil {
 			jsonErr(w, "failed to load templates: "+err.Error(), 500)
