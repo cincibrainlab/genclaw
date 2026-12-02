@@ -327,7 +327,6 @@ func rewriteWorkspacePath(path string) string {
 	if strings.TrimSpace(path) == "~/.openclaw/workspace" {
 		return config.DefaultConfig().Agents.Defaults.Workspace
 	}
-	path = strings.Replace(path, ".openclaw", "sciclaw/workspaces/default", 1)
 	return path
 }
 

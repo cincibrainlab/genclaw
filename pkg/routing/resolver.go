@@ -106,6 +106,7 @@ func NewResolver(cfg *config.Config) (*Resolver, error) {
 		r.unmappedBehavior = config.RoutingUnmappedBehaviorMentionOnly
 	}
 	for _, m := range cfg.Routing.Mappings {
+		m.Workspace = m.WorkspacePath()
 		r.mappings[mappingKey(m.Channel, m.ChatID)] = m
 	}
 	return r, nil
@@ -290,6 +291,31 @@ func namespacedSessionKey(channel, chatID, workspace string, runtime RuntimeProf
 	hash := sha256.Sum256([]byte(hashInput))
 	// 12 hex chars keeps it compact while avoiding collisions in practice.
 	return fmt.Sprintf("%s@%s", base, hex.EncodeToString(hash[:6]))
+}
+
+// RebaseSessionKey translates a key only when its namespace matches the old
+// workspace and a runtime configured in cfg. Unrecognized keys remain intact.
+func RebaseSessionKey(key, oldWorkspace, newWorkspace string, cfg *config.Config) string {
+	at := strings.LastIndexByte(key, '@')
+	if at < 0 {
+		return key
+	}
+	r, err := NewResolver(cfg)
+	if err != nil {
+		return key
+	}
+	profiles := []RuntimeProfile{r.defaultRuntime}
+	for _, mapping := range cfg.Routing.Mappings {
+		profiles = append(profiles, r.mappingRuntime(mapping))
+	}
+	for _, profile := range profiles {
+		oldKey := namespacedSessionKey("", "", oldWorkspace, profile)
+		if key[at:] == oldKey[strings.LastIndexByte(oldKey, '@'):] {
+			newKey := namespacedSessionKey("", "", newWorkspace, profile)
+			return key[:at] + newKey[strings.LastIndexByte(newKey, '@'):]
+		}
+	}
+	return key
 }
 
 func ensureReadableWorkspace(path string) error {

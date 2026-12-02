@@ -3,9 +3,40 @@ package auth
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/paths"
 )
+
+func TestLegacyCredentialWithStateOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "override"))
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	file := filepath.Join(home, ".picoclaw", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(`{"credentials":{"openai":{"access_token":"old"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cred, err := GetCredential("openai")
+	if err != nil || cred == nil || cred.AccessToken != "old" {
+		t.Fatalf("legacy credential: %#v %v", cred, err)
+	}
+	cred.AccessToken = "new"
+	if err := SetCredential("openai", cred); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(data), `"new"`) {
+		t.Fatalf("legacy auth not updated: %s %v", data, err)
+	}
+}
 
 func TestAuthCredentialIsExpired(t *testing.T) {
 	tests := []struct {
@@ -91,6 +122,8 @@ func TestStoreFilePermissions(t *testing.T) {
 	tmpDir := t.TempDir()
 	origHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", "")
 	defer os.Setenv("HOME", origHome)
 
 	cred := &AuthCredential{
@@ -102,7 +135,7 @@ func TestStoreFilePermissions(t *testing.T) {
 		t.Fatalf("SetCredential() error: %v", err)
 	}
 
-	path := filepath.Join(tmpDir, ".sciclaw", "auth.json")
+	path := paths.AuthPath()
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("Stat() error: %v", err)

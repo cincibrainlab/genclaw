@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -97,13 +98,25 @@ func dockerCmd() {
 		}
 		userHome := paths.UserHome()
 		stateHome := paths.StateHome()
+		cfg, err := loadConfig()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
+			os.Exit(1)
+		}
+		workspaces := []string{cfg.Agents.Defaults.Workspace, cfg.Agents.Defaults.SharedWorkspace}
+		for _, mapping := range cfg.Routing.Mappings {
+			workspaces = append(workspaces, strings.TrimSpace(mapping.Workspace))
+		}
+		dockerArgs, err := dockerGatewayArgs(image, userHome, stateHome, workspaces...)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error preparing Docker mounts: %v\n", err)
+			os.Exit(1)
+		}
 		_ = os.MkdirAll(paths.DefaultWorkspace(), 0755)
 		if err := paths.EnsureStateLayout(); err != nil {
 			fmt.Printf("Error preparing machine state: %v\n", err)
 			return
 		}
-
-		dockerArgs := dockerGatewayArgs(image, userHome, stateHome)
 		runAndExit("docker", dockerArgs...)
 	default:
 		// passthrough mode: `sciclaw docker <docker-args...>`
@@ -111,16 +124,123 @@ func dockerCmd() {
 	}
 }
 
-func dockerGatewayArgs(image, userHome, stateHome string) []string {
-	args := []string{
-		"run", "--rm", "-it",
-		"-v", userHome + ":/root/sciclaw",
-		"-v", stateHome + ":/root/.sciclaw",
+func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) ([]string, error) {
+	stateTarget := "/root/.sciclaw"
+	if paths.LegacyRuntime() {
+		stateTarget = "/root/.picoclaw"
+	}
+	args := []string{"run", "--rm", "-it"}
+	type mount struct{ source, target string }
+	var mounts []mount
+	add := func(source, target string) error {
+		source, target = filepath.Clean(source), path.Clean(target)
+		for _, prior := range mounts {
+			if target == prior.target {
+				equal, err := dockerSameSource(source, prior.source)
+				if err != nil {
+					return fmt.Errorf("cannot compare container path %s sources; choose separate accessible workspace or root paths: %w", target, err)
+				}
+				if equal {
+					return nil
+				}
+				return fmt.Errorf("container path %s has conflicting sources %s and %s; choose separate workspace or root paths", target, prior.source, source)
+			}
+			parent, child := prior, mount{source, target}
+			if strings.HasPrefix(prior.target, strings.TrimSuffix(target, "/")+"/") {
+				parent, child = child, prior
+			}
+			prefix := strings.TrimSuffix(parent.target, "/") + "/"
+			if strings.HasPrefix(child.target, prefix) {
+				relative := strings.TrimPrefix(child.target, prefix)
+				equal, err := dockerSameSource(filepath.Join(parent.source, filepath.FromSlash(relative)), child.source)
+				if err != nil {
+					return fmt.Errorf("cannot compare overlapping container paths %s and %s; choose separate accessible workspace or root paths: %w", parent.target, child.target, err)
+				}
+				if !equal {
+					return fmt.Errorf("container paths %s and %s overlap with incompatible sources %s and %s; choose separate workspace or root paths", parent.target, child.target, parent.source, child.source)
+				}
+			}
+		}
+		mounts = append(mounts, mount{source, target})
+		args = append(args, "-v", source+":"+target)
+		return nil
+	}
+	if err := add(userHome, "/root/sciclaw"); err != nil {
+		return nil, err
+	}
+	if err := add(stateHome, stateTarget); err != nil {
+		return nil, err
 	}
 	if userHome != "/root/sciclaw" {
-		args = append(args, "-v", userHome+":"+userHome)
+		if err := add(userHome, userHome); err != nil {
+			return nil, err
+		}
 	}
-	return append(args, "-p", "8080:8080", image, "gateway")
+	home, _ := os.UserHomeDir()
+	for _, workspace := range workspaces {
+		if strings.TrimSpace(workspace) == "" {
+			continue
+		}
+		source := expandHomePath(workspace, home)
+		target := workspace
+		if workspace == "~" || strings.HasPrefix(workspace, "~/") {
+			target = expandHomePath(workspace, "/root")
+		}
+		if !filepath.IsAbs(source) || !path.IsAbs(target) {
+			return nil, fmt.Errorf("workspace %q cannot be mounted; choose separate absolute or home-relative workspace paths", workspace)
+		}
+		if err := add(source, target); err != nil {
+			return nil, err
+		}
+	}
+	return append(args, "-p", "8080:8080", image, "gateway"), nil
+}
+
+func dockerSameSource(first, second string) (bool, error) {
+	resolve := func(name string) (string, error) {
+		original := filepath.Clean(name)
+		current := original
+		for {
+			_, err := os.Lstat(current)
+			if err == nil {
+				resolved, err := filepath.EvalSymlinks(current)
+				if err != nil {
+					return "", fmt.Errorf("cannot resolve Docker mount source %s: %w", original, err)
+				}
+				relative, err := filepath.Rel(current, original)
+				if err != nil {
+					return "", fmt.Errorf("cannot resolve Docker mount source %s: %w", original, err)
+				}
+				if relative != "." {
+					resolvedInfo, err := os.Stat(current)
+					if err != nil || !resolvedInfo.IsDir() {
+						if err == nil {
+							err = fmt.Errorf("%s is not a directory", current)
+						}
+						return "", fmt.Errorf("cannot resolve Docker mount source %s: %w", original, err)
+					}
+				}
+				return filepath.Join(resolved, relative), nil
+			}
+			if !os.IsNotExist(err) {
+				return "", fmt.Errorf("cannot inspect Docker mount source %s: %w", original, err)
+			}
+			parent := filepath.Dir(current)
+			if parent == current {
+				return "", fmt.Errorf("cannot resolve Docker mount source %s: %w", original, err)
+			}
+			current = parent
+		}
+	}
+	resolvedFirst, err := resolve(first)
+	if err != nil {
+		return false, err
+	}
+	resolvedSecond, err := resolve(second)
+	if err != nil {
+		return false, err
+	}
+	return resolvedFirst == resolvedSecond, nil
 }
 
 func printDockerHelp() {

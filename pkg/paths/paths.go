@@ -9,15 +9,31 @@ import (
 	"strings"
 )
 
+// legacyRuntime is selected once by the CLI before loading configuration.
+var legacyRuntime bool
+
+func SetLegacyRuntime(enabled bool) { legacyRuntime = enabled }
+
+func LegacyRuntime() bool { return legacyRuntime }
+
 func UserHome() string {
-	return rootFromEnv("SCICLAW_HOME", "sciclaw")
+	if legacyRuntime {
+		return rootFromEnv("SCICLAW_HOME", ".picoclaw")
+	}
+	return rootFromEnv("SCICLAW_HOME", "genclaw")
 }
 
 func StateHome() string {
-	return rootFromEnv("SCICLAW_STATE_HOME", ".sciclaw")
+	if legacyRuntime {
+		return rootFromEnv("", ".picoclaw")
+	}
+	return rootFromEnv("SCICLAW_STATE_HOME", ".genclaw")
 }
 
 func ConfigPath() string {
+	if legacyRuntime {
+		return filepath.Join(rootFromEnv("", ".picoclaw"), "config.json")
+	}
 	return filepath.Join(StateHome(), "config.json")
 }
 
@@ -42,6 +58,9 @@ func AddonsDir() string {
 }
 
 func DefaultWorkspace() string {
+	if legacyRuntime {
+		return filepath.Join(rootFromEnv("", ".picoclaw"), "workspace")
+	}
 	return filepath.Join(UserHome(), "workspaces", "default")
 }
 
@@ -102,12 +121,24 @@ func InteractiveHistoryPath() string {
 }
 
 func WorkspaceStateDir(workspacePath string) string {
-	return filepath.Join(WorkspacesStateDir(), WorkspaceID(workspacePath))
+	if legacyRuntime {
+		return workspacePath
+	}
+	return WorkspaceStateDirForRoots(workspacePath, UserHome(), StateHome())
+}
+
+// WorkspaceStateDirForRoots maps a workspace using explicitly supplied roots.
+func WorkspaceStateDirForRoots(workspacePath, userRoot, stateRoot string) string {
+	return filepath.Join(stateRoot, "workspaces", workspaceID(workspacePath, filepath.Join(userRoot, "workspaces", "default")))
 }
 
 func WorkspaceID(workspacePath string) string {
+	return workspaceID(workspacePath, DefaultWorkspace())
+}
+
+func workspaceID(workspacePath, defaultWorkspace string) string {
 	canonical := canonicalWorkspacePath(workspacePath)
-	if canonical == canonicalWorkspacePath(DefaultWorkspace()) {
+	if canonical == canonicalWorkspacePath(defaultWorkspace) {
 		return "default"
 	}
 	sum := sha256.Sum256([]byte(canonical))
@@ -147,6 +178,18 @@ func EnsureWorkspaceStateDir(workspacePath string) (string, error) {
 func ValidateHomes() error {
 	userHome := UserHome()
 	stateHome := StateHome()
+	if legacyRuntime {
+		// Only the implicit legacy root may overlap or point into PicoClaw.
+		userOverride := strings.TrimSpace(os.Getenv("SCICLAW_HOME")) != ""
+		if userOverride && IsPicoClawPath(userHome) {
+			return fmt.Errorf("configured roots must not point into ~/.picoclaw")
+		}
+		if userOverride &&
+			(pathsOverlap(userHome, stateHome) || pathsOverlap(resolvePhysicalPath(userHome), resolvePhysicalPath(stateHome))) {
+			return fmt.Errorf("SCICLAW_HOME and SCICLAW_STATE_HOME must be separate, non-nested directories")
+		}
+		return nil
+	}
 	if IsPicoClawPath(userHome) {
 		return fmt.Errorf("SCICLAW_HOME must not be ~/.picoclaw or a directory beneath it")
 	}
@@ -165,6 +208,12 @@ func ValidateHomes() error {
 }
 
 func ValidateWorkspace(workspacePath string) error {
+	if legacyRuntime {
+		if err := ValidateHomes(); err != nil {
+			return err
+		}
+		return nil
+	}
 	if IsPicoClawPath(workspacePath) {
 		return fmt.Errorf("SciClaw workspace must not be ~/.picoclaw or a directory beneath it: %s", workspacePath)
 	}

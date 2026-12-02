@@ -164,11 +164,11 @@ See [Authentication docs](https://sciclaw.dev/docs.html#authentication) for all 
 sciClaw's default posture is **local, private, and locked down**. Here's what that means in practice:
 
 - **Runs on your machine.** sciClaw is a program on your computer, not a cloud service. There's no account to create with us, no server to connect to, nothing hosted anywhere.
-- **Your work stays visible.** Profile files, skills, templates, backups, and workspace content live under `~/sciclaw`. Configuration, credentials, logs, sessions, caches, and runtime coordination live separately under `~/.sciclaw`.
+- **Your work stays visible.** Profile files, skills, templates, backups, and workspace content live under `~/genclaw`. Configuration, credentials, logs, sessions, caches, and runtime coordination live separately under `~/.genclaw`.
 - **Nothing is exposed to the internet.** sciClaw doesn't open any ports or listen for incoming connections. It reaches out only when you send a message, and only to the AI provider you chose (OpenAI, Anthropic, etc.) and any tools you explicitly enable (like PubMed).
 - **Messages go through your private bot.** When you chat via Telegram or Discord, messages travel through a bot that only you control. Nobody else can talk to it unless you explicitly allow them.
 - **No telemetry, no analytics, no tracking.** sciClaw sends nothing back to us. No usage data, no error reports, no phone-home behavior. We don't know you're running it.
-- **Credentials stay local.** Provider settings remain in `~/.sciclaw/config.json`; OAuth tokens remain in the machine-managed `~/.sciclaw/auth.json`. They're never transmitted to anyone except the selected provider.
+- **Credentials stay local.** Provider settings remain in `~/.genclaw/config.json`; OAuth tokens remain in the machine-managed `~/.genclaw/auth.json`. They're never transmitted to anyone except the selected provider.
 - **Skills are validated before install.** Every skill goes through size limits, binary rejection, frontmatter validation, and SHA-256 provenance logging. Catalog fetches use pinned commit refs for supply-chain hardening.
 
 For the full security model, see [Security](https://sciclaw.dev/security.html).
@@ -244,7 +244,7 @@ Discord-specific features on current `main`/dev builds:
 2. Run `sciclaw channels setup telegram` (pairs your account and writes config)
 3. Start the gateway: `sciclaw service install && sciclaw service start`
 
-Manual config (advanced) in `~/.sciclaw/config.json`:
+Manual config (advanced) in `~/.genclaw/config.json`:
 
 ```json
 {
@@ -291,7 +291,7 @@ Platform notes:
 
 ## Collaborative Routing (Channel -> Workspace)
 
-Give each project its own chat room. Routing maps a Discord or Telegram channel to a specific visible workspace while retaining the shared profile from `~/sciclaw/profile`, global skills from `~/sciclaw/skills`, and shared memory from `~/sciclaw/workspaces/default`.
+Give each project its own chat room. Routing maps a Discord or Telegram channel to a specific visible workspace while retaining the shared profile from `~/genclaw/profile`, global skills from `~/genclaw/skills`, and shared memory from `~/genclaw/workspaces/default`.
 
 **Mention to activate.** In routed channels the bot stays quiet unless someone `@mention`s it, so collaborators can talk freely without triggering responses. DMs always work without a mention.
 
@@ -329,7 +329,7 @@ Useful operations:
 - `sciclaw routing remove --channel <channel> --chat-id <id>`
 - `sciclaw routing export --out routing.json` / `sciclaw routing import --in routing.json [--replace]`
 
-Session isolation is namespaced as `<channel>:<chat_id>@<workspace_hash>` to prevent cross-workspace context bleed. Each routed workspace keeps user files at its configured path, while sessions, state, inbound staging, hook events, managed Python environments, and heartbeat logs live under a stable per-workspace directory in `~/.sciclaw/workspaces/`.
+Session isolation is namespaced as `<channel>:<chat_id>@<workspace_hash>` to prevent cross-workspace context bleed. Each routed workspace keeps user files at its configured path, while sessions, state, inbound staging, hook events, managed Python environments, and heartbeat logs live under a stable per-workspace directory in `~/.genclaw/workspaces/`.
 
 ## IRL Integration
 
@@ -347,7 +347,7 @@ Every IRL command is recorded in the active visible workspace, under `irl/comman
 ## Workspace Layout
 
 ```
-~/sciclaw/                         # User-facing
+~/genclaw/                         # User-facing
 ├── profile/{AGENTS,HOOKS,IDENTITY,SOUL,TOOLS,USER}.md
 ├── skills/                        # Global user-installed skills
 ├── templates/
@@ -360,7 +360,7 @@ Every IRL command is recorded in the active visible workspace, under `irl/comman
     ├── irl/
     └── ... documents and outputs
 
-~/.sciclaw/                        # Machine-managed
+~/.genclaw/                        # Machine-managed
 ├── config.json
 ├── auth.json
 ├── logs/                          # gateway/web stdout and stderr
@@ -372,9 +372,17 @@ Every IRL command is recorded in the active visible workspace, under `irl/comman
     └── <hash>/                     # Runtime state for routed/external workspaces
 ```
 
-`SCICLAW_HOME` overrides the visible root and `SCICLAW_STATE_HOME` overrides the machine-state root. `~/.picoclaw` remains PicoClaw-owned and is never used as a SciClaw runtime fallback.
+`SCICLAW_HOME` overrides the visible root and `SCICLAW_STATE_HOME` overrides the machine-state root. They must be separate directories outside `~/.picoclaw`.
 
-The legacy OpenClaw migration option `--picoclaw-home` (or `PICOCLAW_HOME`) must match `SCICLAW_HOME`; configuration is stored separately under `SCICLAW_STATE_HOME`. Existing workspaces under `~/.picoclaw` are rejected and must be relocated and reconfigured manually. Existing configuration and credentials in their previous locations are not automatically imported. For allowed workspaces, existing sessions and state are read as a fallback; subsequent writes use the new state root. Existing files are not moved or deleted.
+Startup never migrates data. An existing GenClaw config takes precedence; otherwise an existing `~/.picoclaw/config.json` is used with PicoClaw directories, with a warning about conflicts with concurrent PicoClaw use. Fresh installations use GenClaw roots. SciClaw split roots are not imported.
+
+While PicoClaw is selected, its config, auth, default workspace, and workspace state remain in the PicoClaw layout even when root overrides are set. Overrides choose the GenClaw roots for config precedence and manual migration; `SCICLAW_HOME` also controls visible resources such as global skills. New session files are private; existing shared directories and historical file permissions are left unchanged, so review those permissions if they contain sensitive history.
+Session storage refuses directories writable by group or other users, because other users could replace private session files. Restrict the directory's write permissions before starting.
+This mode-bit check does not verify writable ancestor directories, ACLs, or concurrent path replacement. It is not a complete security boundary: use a trusted filesystem and restrict access to session directories and their ancestors.
+
+Stop legacy writers and run `sciclaw migrate --unify` to copy PicoClaw data, or add `--dry-run` to validate the source without writing. The dry run does not inspect destination conflicts. Source files are retained; static symlinks are rejected and active concurrent local tampering is outside the threat model. Existing ordinary destination files are preserved and conflicts reported; config path rewrites are backed up, and newer legacy credentials replace older destination credentials only after a backup. If migration fails, fix the reported files or restore the indicated backup and retry.
+
+The separate OpenClaw migration still uses `sciclaw migrate`; its `--picoclaw-home` (or `PICOCLAW_HOME`) must match `SCICLAW_HOME`.
 
 ## Docker
 
@@ -384,6 +392,11 @@ cp config/config.example.json config/config.json   # edit with your credentials
 docker compose --profile gateway up -d              # gateway mode
 docker compose run --rm sciclaw-agent -m "Hello"    # one-shot
 ```
+
+The image configures `/root/sciclaw` and `/root/.sciclaw` to match the persistent Compose volumes. Set `SCICLAW_CONFIG_PATH` to select a different host config file, including with the MCP overlay.
+To run a legacy PicoClaw config in Compose, set `SCICLAW_CONTAINER_STATE_ROOT=/root/.picoclaw` and `SCICLAW_CONTAINER_WORKSPACE=/root/.picoclaw/workspace` as well as `SCICLAW_CONFIG_PATH` to the legacy config. This mounts the existing Compose state and workspace volumes at the legacy paths; it does not import host PicoClaw data. Back up and explicitly arrange the volume contents first.
+The `sciclaw docker gateway` command instead bind-mounts the selected host roots and configured default, shared, and routed workspaces. Home-relative paths bind from the host home to the corresponding `/root` path in the container; absolute paths retain their location. In PicoClaw mode the legacy root is mounted at `/root/.picoclaw`. The container runtime must be able to access each host workspace path.
+If two mounts target the same or nested container paths but point to incompatible host locations, the command reports the conflict before running Docker. Symlinks and existing ancestors are resolved for this comparison; unresolvable sources are rejected. Choose nonconflicting workspace or root paths.
 
 The Docker image is a full runtime and includes:
 `python3`, `uv`, `ripgrep`, `imagemagick`, `pandoc`, `quarto`, `docx-review`, `xlsx-review`, `pptx-review`, `pubmed-cli`, and `irl`.

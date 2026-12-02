@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/paths"
 )
 
 // TestDefaultConfig_HeartbeatEnabled verifies heartbeat is disabled by default
@@ -45,11 +47,37 @@ func TestDefaultConfigUsesVisibleRootOverride(t *testing.T) {
 	}
 }
 
+func TestLegacyConfigWithVisibleOverrideUsesOriginalWorkspace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	file := filepath.Join(home, ".picoclaw", "config.json")
+	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".picoclaw", "workspace"); cfg.WorkspacePath() != want {
+		t.Fatalf("workspace %q, want %q", cfg.WorkspacePath(), want)
+	}
+}
+
 func TestDefaultConfigUsesPortableWorkspace(t *testing.T) {
 	t.Setenv("SCICLAW_HOME", "")
 	cfg := DefaultConfig()
-	if cfg.Agents.Defaults.Workspace != "~/sciclaw/workspaces/default" || cfg.Agents.Defaults.SharedWorkspace != "~/sciclaw/workspaces/default" {
+	if cfg.Agents.Defaults.Workspace != "~/genclaw/workspaces/default" || cfg.Agents.Defaults.SharedWorkspace != "~/genclaw/workspaces/default" {
 		t.Fatalf("default paths must be portable: %#v", cfg.Agents.Defaults)
+	}
+	if cfg.WorkspacePath() != paths.DefaultWorkspace() || cfg.SharedWorkspacePath() != paths.DefaultWorkspace() {
+		t.Fatal("config workspaces must resolve to the canonical default workspace")
 	}
 }
 

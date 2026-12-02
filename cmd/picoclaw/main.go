@@ -18,7 +18,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -171,7 +170,20 @@ func main() {
 	}
 
 	command := os.Args[1]
-	if shouldOfferConfigHealthRepair(command) && !(command == "agent" && slices.Contains(os.Args[2:], "--json")) {
+	if command == "agent" || command == "gateway" || command == "archive" || command == "web" {
+		warnSessionStorageSecurity(os.Stderr)
+	}
+	if command != "migrate" {
+		_, genErr := os.Lstat(paths.ConfigPath())
+		legacy, err := legacyUnifyRoot()
+		if os.IsNotExist(genErr) && err == nil {
+			if _, err := os.Lstat(filepath.Join(legacy, "config.json")); err == nil {
+				paths.SetLegacyRuntime(true)
+				fmt.Fprintf(os.Stderr, "Using PicoClaw data; running PicoClaw concurrently may cause conflicts. Run %s migrate --unify to use separate GenClaw directories.\n", invokedCLIName())
+			}
+		}
+	}
+	if !paths.LegacyRuntime() && shouldOfferConfigHealthRepair(command) && !(command == "agent" && agentJSONRequested(os.Args[2:])) {
 		if err := maybeOfferConfigHealthRepair(); err != nil {
 			fmt.Printf("Warning: config health check failed: %v\n", err)
 		}
@@ -274,6 +286,35 @@ func main() {
 		printHelp()
 		os.Exit(1)
 	}
+}
+
+func warnSessionStorageSecurity(w io.Writer) {
+	fmt.Fprintln(w, "Warning: session directory mode checks do not verify writable ancestors, ACLs, or concurrent replacement; use a trusted filesystem and restrict access to its parent directories.")
+}
+
+func isCommandHelp(command string, args []string) bool {
+	if len(args) != 1 || (args[0] != "--help" && args[0] != "-h" && args[0] != "help") {
+		return false
+	}
+	switch command {
+	case "web":
+		return args[0] != "help"
+	case "service", "routing", "addon", "addons", "backup", "archive", "prompt":
+		return true
+	}
+	return false
+}
+
+func agentJSONRequested(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-m", "--message", "-s", "--session", "--model", "--effort":
+			i++
+		case "--json":
+			return true
+		}
+	}
+	return false
 }
 
 func shouldOfferConfigHealthRepair(command string) bool {
@@ -1198,10 +1239,13 @@ func migrateCmd() {
 	}
 
 	opts := migrate.Options{}
+	unify := false
 
 	args := os.Args[2:]
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--unify":
+			unify = true
 		case "--dry-run":
 			opts.DryRun = true
 		case "--config-only":
@@ -1229,6 +1273,33 @@ func migrateCmd() {
 		}
 	}
 
+	if unify {
+		if opts.ConfigOnly || opts.WorkspaceOnly || opts.Force || opts.Refresh || opts.OpenClawHome != "" || opts.PicoClawHome != "" {
+			fmt.Fprintln(os.Stderr, "Error: --unify accepts only --dry-run")
+			os.Exit(1)
+		}
+		legacy, err := legacyUnifyRoot()
+		var result *migrate.Result
+		if err == nil && opts.DryRun {
+			result, err = migrate.Unify(legacy, paths.UserHome(), paths.StateHome(), true)
+		} else if err == nil {
+			result, err = migrate.RunUnify(legacy, paths.UserHome(), paths.StateHome())
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Migration failed: %v. Fix the files and retry.\n", err)
+			os.Exit(1)
+		}
+		if opts.DryRun {
+			fmt.Println("Source validated; dry-run does not inspect destination conflicts.")
+		} else {
+			migrate.PrintSummary(result)
+			for _, warning := range result.Warnings {
+				fmt.Fprintln(os.Stderr, "Migration:", warning)
+			}
+		}
+		return
+	}
+
 	result, err := migrate.Run(opts)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
@@ -1240,6 +1311,14 @@ func migrateCmd() {
 	}
 }
 
+func legacyUnifyRoot() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".picoclaw"), nil
+}
+
 func migrateHelp() {
 	commandName := invokedCLIName()
 	fmt.Println("\nMigrate from OpenClaw to sciClaw")
@@ -1247,6 +1326,7 @@ func migrateHelp() {
 	fmt.Printf("Usage: %s migrate [options]\n", commandName)
 	fmt.Println()
 	fmt.Println("Options:")
+	fmt.Println("  --unify            Migrate the legacy PicoClaw layout to GenClaw roots")
 	fmt.Println("  --dry-run          Show what would be migrated without making changes")
 	fmt.Println("  --refresh          Re-sync workspace files from OpenClaw (repeatable)")
 	fmt.Println("  --config-only      Only migrate config, skip workspace files")
@@ -1611,6 +1691,11 @@ func gatewayCmd() {
 
 	msgBus := bus.NewMessageBus()
 	agentLoop := agent.NewAgentLoop(cfg, msgBus, provider)
+	if err := agentLoop.InitializationError(); err != nil {
+		agentLoop.Stop()
+		fmt.Fprintf(os.Stderr, "Gateway initialization failed: %v\n", err)
+		os.Exit(1)
+	}
 
 	// Initialize the addon hook dispatcher before any emission site can fire.
 	//
@@ -1826,7 +1911,7 @@ func gatewayCmd() {
 
 	var loopPool *routing.AgentLoopPool
 	var jobManager *routing.JobManager
-	btwLaneResolver := func(target routing.LoopTarget) (routing.JobRunner, error) {
+	btwLaneFactory := func(target routing.LoopTarget) (routing.JobRunner, error) {
 		cloned, err := routing.CloneConfigForTarget(cfg, target)
 		if err != nil {
 			return nil, err
@@ -1838,8 +1923,15 @@ func gatewayCmd() {
 		al := agent.NewAgentLoopWithOptions(cloned, msgBus, loopProvider, agent.LoopOptions{
 			ToolProfile: agent.ToolProfileSideLane,
 		})
+		if err := al.InitializationError(); err != nil {
+			al.Stop()
+			return nil, err
+		}
 		attachChannelHistoryCallback(al, channelHistoryCB)
 		return al, nil
+	}
+	btwLaneResolver := func(ctx context.Context, target routing.LoopTarget) (routing.JobRunner, error) {
+		return routing.ResolveJobRunner(ctx, nil, func() (routing.JobRunner, error) { return btwLaneFactory(target) })
 	}
 	if cfg.Jobs.Enabled && cfg.Jobs.DiscordAsyncDefault {
 		jm, jmErr := routing.NewJobManager(
@@ -1847,9 +1939,9 @@ func gatewayCmd() {
 			cfg.Jobs,
 			msgBus,
 			channelManager,
-			func(target routing.LoopTarget) (routing.JobRunner, error) {
+			func(ctx context.Context, target routing.LoopTarget) (routing.JobRunner, error) {
 				if loopPool != nil {
-					return loopPool.ResolveJobHandler(target)
+					return loopPool.ResolveJobHandler(ctx, target)
 				}
 				return agentLoop, nil
 			},
@@ -1901,6 +1993,7 @@ func gatewayCmd() {
 	}
 	go watchRoutingReload(ctx, routingDispatcher)
 	fmt.Printf("✓ Routing reload trigger: %s\n", routingReloadTriggerPath())
+	var agentRunErrors <-chan error
 	if !cfg.Routing.Enabled {
 		if jobManager != nil {
 			go runGatewayDefaultDispatch(ctx, msgBus, agentLoop, jobManager, routing.LoopTarget{
@@ -1913,7 +2006,9 @@ func gatewayCmd() {
 				},
 			})
 		} else {
-			go agentLoop.Run(ctx)
+			done := make(chan error, 1)
+			agentRunErrors = done
+			go func() { done <- agentLoop.Run(ctx) }()
 		}
 	}
 
@@ -1933,7 +2028,11 @@ func gatewayCmd() {
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt)
-	<-sigChan
+	runErr := waitGatewayExit(sigChan, agentRunErrors)
+	signal.Stop(sigChan)
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "Gateway agent failed: %v\n", runErr)
+	}
 
 	fmt.Println("\nShutting down...")
 	cancel()
@@ -1971,6 +2070,18 @@ func gatewayCmd() {
 	_ = os.Remove(gatewayStatusPath)
 	logger.DisableFileLogging()
 	fmt.Println("✓ Gateway stopped")
+	if runErr != nil {
+		os.Exit(1)
+	}
+}
+
+func waitGatewayExit(signals <-chan os.Signal, agentErrors <-chan error) error {
+	select {
+	case <-signals:
+		return nil
+	case err := <-agentErrors:
+		return err
+	}
 }
 
 func modesCmd() {

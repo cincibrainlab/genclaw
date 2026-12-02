@@ -113,6 +113,11 @@ type RoutingMapping struct {
 	LocalPreset    string              `json:"local_preset,omitempty"`
 }
 
+// WorkspacePath resolves a home-relative routing workspace for this process.
+func (m RoutingMapping) WorkspacePath() string {
+	return expandHome(strings.TrimSpace(m.Workspace))
+}
+
 func (m RoutingMapping) MentionRequired() bool {
 	if m.RequireMention == nil {
 		return true
@@ -300,8 +305,8 @@ type ToolsConfig struct {
 
 func DefaultConfig() *Config {
 	workspace := paths.DefaultWorkspace()
-	if os.Getenv("SCICLAW_HOME") == "" {
-		workspace = "~/sciclaw/workspaces/default"
+	if os.Getenv("SCICLAW_HOME") == "" && !paths.LegacyRuntime() {
+		workspace = "~/genclaw/workspaces/default"
 	}
 	return &Config{
 		Agents: AgentsConfig{
@@ -466,6 +471,12 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 
+	return ParseConfig(data)
+}
+
+// ParseConfig applies the same defaults and validation as LoadConfig to JSON.
+func ParseConfig(data []byte) (*Config, error) {
+	cfg := DefaultConfig()
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
@@ -737,10 +748,14 @@ func ValidateRoutingConfig(r RoutingConfig) error {
 		}
 		seen[key] = struct{}{}
 
-		workspace := strings.TrimSpace(m.Workspace)
-		if workspace == "" {
+		rawWorkspace := strings.TrimSpace(m.Workspace)
+		if rawWorkspace == "" {
 			return fmt.Errorf("routing.mappings[%d].workspace is required", i)
 		}
+		if strings.HasPrefix(rawWorkspace, "~") && rawWorkspace != "~" && !strings.HasPrefix(rawWorkspace, "~/") {
+			return fmt.Errorf("routing.mappings[%d].workspace must be an absolute or home-relative path", i)
+		}
+		workspace := m.WorkspacePath()
 		if !filepath.IsAbs(workspace) {
 			return fmt.Errorf("routing.mappings[%d].workspace must be an absolute path", i)
 		}

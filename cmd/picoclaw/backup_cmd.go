@@ -222,7 +222,7 @@ func collectBackupEntries(cfg *config.Config, homeDir string, withSessions bool)
 	}
 	if withSessions {
 		legacy := filepath.Join(workspace, "sessions")
-		if paths.ValidateWorkspace(workspace) == nil && !paths.IsPicoClawPath(legacy) {
+		if paths.ValidateWorkspace(workspace) == nil && (paths.LegacyRuntime() || !paths.IsPicoClawPath(legacy)) {
 			if resolved, err := filepath.EvalSymlinks(legacy); err == nil {
 				legacy = resolved
 			}

@@ -383,7 +383,7 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 		workspaceState = securedState
 	}
 	var legacySessions []string
-	if paths.ValidateWorkspace(workspace) == nil && !paths.IsPicoClawPath(filepath.Join(workspace, "sessions")) {
+	if paths.ValidateWorkspace(workspace) == nil && (paths.LegacyRuntime() || !paths.IsPicoClawPath(filepath.Join(workspace, "sessions"))) && filepath.Clean(workspaceState) != filepath.Clean(workspace) {
 		legacySessions = append(legacySessions, filepath.Join(workspace, "sessions"))
 	}
 	sessionsManager := session.NewSessionManager(filepath.Join(workspaceState, "sessions"), legacySessions...)
@@ -542,7 +542,18 @@ func openAIFamilyModel(model string) bool {
 		strings.HasPrefix(lower, "openai/")
 }
 
+// InitializationError reports a session preload failure before dispatch starts.
+func (al *AgentLoop) InitializationError() error {
+	if err := al.sessions.LoadError(); err != nil {
+		return fmt.Errorf("session initialization: %w", err)
+	}
+	return nil
+}
+
 func (al *AgentLoop) Run(ctx context.Context) error {
+	if err := al.InitializationError(); err != nil {
+		return err
+	}
 	al.running.Store(true)
 
 	for al.running.Load() {
@@ -733,6 +744,9 @@ func (al *AgentLoop) processMessageWithProgress(ctx context.Context, msg bus.Inb
 }
 
 func (al *AgentLoop) processMessageWithMedia(ctx context.Context, msg bus.InboundMessage, onProgress func(phase, detail string)) (string, []bus.OutboundAttachment, error) {
+	if err := al.sessions.LoadError(); err != nil {
+		return "", nil, fmt.Errorf("session initialization: %w", err)
+	}
 	// Add message preview to log (show full content for error messages)
 	var logContent string
 	if strings.Contains(msg.Content, "Error:") || strings.Contains(msg.Content, "error") {

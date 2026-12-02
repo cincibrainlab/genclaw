@@ -2,14 +2,299 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
+
+func TestConversationWaitsForExistingHistory(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "chat.json")
+	if err := os.WriteFile(file, []byte(`{"key":"chat","messages":[{"role":"user","content":"old"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldRead := readDir
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	readDir = func(path string) ([]os.DirEntry, error) {
+		close(entered)
+		<-release
+		defer close(finished)
+		return os.ReadDir(path)
+	}
+	defer func() { readDir = oldRead }()
+	done := make(chan error, 1)
+	go func() {
+		sm := NewSessionManager(dir)
+		sm.AddMessage("chat", "user", "new")
+		done <- sm.Save("chat")
+	}()
+	<-entered
+	select {
+	case err := <-done:
+		close(release)
+		<-finished
+		t.Fatalf("conversation saved before history loaded: %v", err)
+	case <-time.After(900 * time.Millisecond):
+	}
+	close(release)
+	<-finished
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(data), `"old"`) || !strings.Contains(string(data), `"new"`) {
+		t.Fatalf("history not preserved: %s %v", data, err)
+	}
+}
+
+func TestLoadFailureRejectsSessionMutationAndSave(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "chat.json")
+	original := []byte(`{"key":"chat","messages":[{"role":"user","content":"old"}]}`)
+	if err := os.WriteFile(file, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := readFile
+	readFile = func(string) ([]byte, error) { return nil, os.ErrPermission }
+	defer func() { readFile = old }()
+	sm := NewSessionManager(dir)
+	if !errors.Is(sm.LoadError(), os.ErrPermission) {
+		t.Fatalf("missing load error: %v", sm.LoadError())
+	}
+	sm.AddMessage("chat", "user", "new")
+	if got := sm.GetOrCreate("chat"); got != nil {
+		t.Fatalf("accepted session after failed preload: %#v", got)
+	}
+	if err := sm.Save("chat"); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("save error: %v", err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || string(data) != string(original) {
+		t.Fatalf("original changed: %s %v", data, err)
+	}
+}
+
+func TestLegacySessionDisappearingDuringPreloadIsFailure(t *testing.T) {
+	primary, legacy := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacy, "chat.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := readFile
+	readFile = func(string) ([]byte, error) { return nil, os.ErrNotExist }
+	defer func() { readFile = old }()
+	sm := NewSessionManager(primary, legacy)
+	if !errors.Is(sm.LoadError(), os.ErrNotExist) {
+		t.Fatalf("missing disappearing file error: %v", sm.LoadError())
+	}
+}
+
+func TestSessionRejectsWritableByOtherUsers(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0777); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(dir)
+	if err := sm.LoadError(); err == nil {
+		t.Fatal("unsafe shared session directory accepted")
+	}
+	sm.AddMessage("chat", "user", "secret")
+	if err := sm.Save("chat"); err == nil {
+		t.Fatal("saved into unsafe shared directory")
+	}
+}
+
+func TestSessionDirectorySymlinkIsNotChmodded(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "shared")
+	if err := os.Mkdir(target, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "sessions")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip(err)
+	}
+	sm := NewSessionManager(link)
+	if err := sm.LoadError(); err != nil {
+		t.Fatal(err)
+	}
+	sm.AddMessage("chat", "user", "secret")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := os.Stat(target)
+	file, err := os.Stat(filepath.Join(target, "chat.json"))
+	if err != nil || dir.Mode().Perm() != 0755 || file.Mode().Perm() != 0600 {
+		t.Fatalf("target mode %o, file %v, error %v", dir.Mode().Perm(), file, err)
+	}
+}
+
+func TestSaveWithoutHardLinks(t *testing.T) {
+	old := linkSessionFile
+	linkSessionFile = func(string, string) error { return syscall.ENOTSUP }
+	defer func() { linkSessionFile = old }()
+	dir := t.TempDir()
+	original := []byte(`{"key":"other","messages":[]}`)
+	if err := os.WriteFile(filepath.Join(dir, "chat.json"), original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(dir)
+	sm.AddMessage("chat", "user", "saved")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "chat.json")); err != nil || string(data) != string(original) {
+		t.Fatalf("collision changed: %v", err)
+	}
+	history := NewSessionManager(dir).GetHistory("chat")
+	if len(history) != 1 || history[0].Content != "saved" {
+		t.Fatalf("history: %+v", history)
+	}
+}
+
+func TestSaveWithoutHardLinksUnsupportedError(t *testing.T) {
+	old := linkSessionFile
+	linkSessionFile = func(string, string) error { return fmt.Errorf("link: %w", errors.ErrUnsupported) }
+	defer func() { linkSessionFile = old }()
+	dir := t.TempDir()
+	sm := NewSessionManager(dir)
+	sm.AddMessage("chat", "user", "saved")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	if history := NewSessionManager(dir).GetHistory("chat"); len(history) != 1 || history[0].Content != "saved" {
+		t.Fatalf("history: %+v", history)
+	}
+}
+
+func TestSaveRetryAfterDirectorySyncFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "chat.json"), []byte(`{"key":"other","messages":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(dir)
+	sm.AddMessage("chat", "user", "first")
+	old := syncSessionDir
+	syncSessionDir = func(string) error { return errors.New("sync failure") }
+	err := sm.Save("chat")
+	syncSessionDir = old
+	if err == nil {
+		t.Fatal("expected sync error")
+	}
+	sm.AddMessage("chat", "assistant", "second")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected collision and one session file, got %v", entries)
+	}
+	history := NewSessionManager(dir).GetHistory("chat")
+	if len(history) != 2 || history[1].Content != "second" {
+		t.Fatalf("reloaded history: %+v", history)
+	}
+}
+
+func TestPrimarySymlinkPrecedesLegacyRegular(t *testing.T) {
+	primary, legacy, external := t.TempDir(), t.TempDir(), t.TempDir()
+	target := filepath.Join(external, "history")
+	if err := os.WriteFile(target, []byte(`{"key":"chat","messages":[{"role":"user","content":"primary"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(primary, "z.json")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "chat.json"), []byte(`{"key":"chat","messages":[{"role":"user","content":"legacy"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	history := NewSessionManager(primary, legacy).GetHistory("chat")
+	if len(history) != 1 || history[0].Content != "primary" {
+		t.Fatalf("history: %+v", history)
+	}
+}
+
+func TestSymlinkHistorySurvivesSaveReload(t *testing.T) {
+	dir, external := t.TempDir(), t.TempDir()
+	target := filepath.Join(external, "history")
+	original := []byte(`{"key":"chat","messages":[{"role":"user","content":"old"}]}`)
+	if err := os.WriteFile(target, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "z.json")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	sm := NewSessionManager(dir)
+	if history := sm.GetHistory("chat"); len(history) != 1 || history[0].Content != "old" {
+		t.Fatalf("symlink history: %+v", history)
+	}
+	sm.AddMessage("chat", "assistant", "new")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != string(original) {
+		t.Fatalf("symlink target changed: %v", err)
+	}
+	history := NewSessionManager(dir).GetHistory("chat")
+	if len(history) != 2 || history[1].Content != "new" {
+		t.Fatalf("reloaded history: %+v", history)
+	}
+}
+
+func TestSaveNewKeyPreservesDifferentlyKeyedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "new.json")
+	original := []byte(`{"key":"other","messages":[{"role":"user","content":"original"}]}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(dir)
+	sm.AddMessage("new", "user", "new history")
+	if err := sm.Save("new"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != string(original) {
+		t.Fatalf("existing session changed: %v", err)
+	}
+	sm = NewSessionManager(dir)
+	for key, content := range map[string]string{"other": "original", "new": "new history"} {
+		history := sm.GetHistory(key)
+		if len(history) != 1 || history[0].Content != content {
+			t.Errorf("history for %s: %+v", key, history)
+		}
+	}
+}
+
+func TestSaveLegacySessionDoesNotModifyLegacyFile(t *testing.T) {
+	legacy, storage := t.TempDir(), t.TempDir()
+	path := filepath.Join(legacy, "unusual.json")
+	original := []byte(`{"key":"chat","messages":[{"role":"user","content":"legacy"}]}`)
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSessionManager(storage, legacy)
+	sm.AddMessage("chat", "assistant", "updated")
+	if err := sm.Save("chat"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != string(original) {
+		t.Fatalf("legacy file changed: %v", err)
+	}
+	history := NewSessionManager(storage).GetHistory("chat")
+	if len(history) != 2 || history[1].Content != "updated" {
+		t.Fatalf("updated history: %+v", history)
+	}
+}
 
 func TestSessionManagerListKeysSorted(t *testing.T) {
 	sm := NewSessionManager("")
@@ -122,42 +407,6 @@ func TestSessionManagerPreloadFastPath(t *testing.T) {
 	if len(artifacts) != 1 || artifacts[0].Path != artifactPath {
 		t.Fatalf("unexpected preloaded artifacts: %#v", artifacts)
 	}
-}
-
-func TestSessionManagerPreloadTimeoutDoesNotBlockConstructor(t *testing.T) {
-	dir := t.TempDir()
-
-	prevTimeout := sessionLoadTimeout
-	prevReadDir := readDir
-	prevReadFile := readFile
-	defer func() {
-		sessionLoadTimeout = prevTimeout
-		readDir = prevReadDir
-		readFile = prevReadFile
-	}()
-
-	sessionLoadTimeout = 20 * time.Millisecond
-	release := make(chan struct{})
-	readDir = func(string) ([]os.DirEntry, error) {
-		<-release
-		return nil, nil
-	}
-
-	start := time.Now()
-	sm := NewSessionManager(dir)
-	elapsed := time.Since(start)
-	if elapsed > 120*time.Millisecond {
-		t.Fatalf("constructor blocked too long: %v", elapsed)
-	}
-	if err := sm.LoadError(); err == nil {
-		t.Fatalf("expected preload timeout error to be recorded")
-	} else if !IsLoadTimedOut(err) {
-		t.Fatalf("expected recorded preload error to be classified as timeout, got %v", err)
-	}
-
-	// Let background preload goroutine finish before restoring globals.
-	close(release)
-	time.Sleep(5 * time.Millisecond)
 }
 
 func TestSessionManagerRegisterArtifactsDedupsAndBuildsContext(t *testing.T) {

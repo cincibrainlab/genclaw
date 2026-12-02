@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -8,6 +9,71 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/paths"
 )
+
+func TestArchiveSessionFailureExitsNonzero(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+	t.Setenv("SCICLAW_STATE_HOME", state)
+	cfg := config.DefaultConfig()
+	if err := config.SaveConfig(paths.ConfigPath(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	dir := paths.WorkspaceStateDir(cfg.WorkspacePath())
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sessions"), []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runUnifyCommand(t, home, "archive", "discord", "list")
+	if err == nil || !strings.Contains(out, "Error loading sessions") {
+		t.Fatalf("expected nonzero error: %v %s", err, out)
+	}
+}
+
+func TestArchiveReportsSessionInitializationFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	cfg := config.DefaultConfig()
+	if err := config.SaveConfig(paths.ConfigPath(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	dir := paths.WorkspaceStateDir(cfg.WorkspacePath())
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sessions"), []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := captureStdout(t, func() { archiveDiscordCmd([]string{"list"}) })
+	if !strings.Contains(out, "session") || strings.Contains(out, "No Discord sessions found") {
+		t.Fatalf("error hidden: %s", out)
+	}
+}
+
+func TestArchiveLegacySessionsWithStateOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
+	paths.SetLegacyRuntime(true)
+	t.Cleanup(func() { paths.SetLegacyRuntime(false) })
+	workspace := filepath.Join(home, ".picoclaw", "workspace")
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = workspace
+	if err := config.SaveConfig(paths.ConfigPath(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, filepath.Join(workspace, "sessions", "legacy.json"), `{"key":"discord:legacy","messages":[{"role":"user","content":"legacy"}]}`)
+	out := captureStdout(t, func() { archiveDiscordCmd([]string{"list"}) })
+	if !strings.Contains(out, "discord:legacy | messages=1") {
+		t.Fatalf("legacy session missing: %s", out)
+	}
+}
 
 func TestArchiveListsLegacyAndManagedSessions(t *testing.T) {
 	home := t.TempDir()

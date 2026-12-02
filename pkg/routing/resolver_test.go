@@ -10,6 +10,25 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 )
 
+func TestResolveHomeRelativeWorkspace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.Mkdir(filepath.Join(home, "research"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Routing.Enabled = true
+	cfg.Routing.Mappings = []config.RoutingMapping{{Channel: "discord", ChatID: "123", Workspace: "~/research", AllowedSenders: []string{"u1"}}}
+	resolver, err := NewResolver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := resolver.Resolve(bus.InboundMessage{Channel: "discord", ChatID: "123", SenderID: "u1", Metadata: map[string]string{"is_mention": "true"}})
+	if !got.Allowed || got.Workspace != filepath.Join(home, "research") {
+		t.Fatalf("incorrect home-relative routing: %+v", got)
+	}
+}
+
 func TestResolve_Match(t *testing.T) {
 	ws := t.TempDir()
 	cfg := config.DefaultConfig()

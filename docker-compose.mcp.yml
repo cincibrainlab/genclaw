@@ -16,7 +16,5 @@ services:
     depends_on:
       sciclaw-mcp-server:
         condition: service_healthy
-    volumes:
-      - ${SCICLAW_CONFIG_PATH:?set SCICLAW_CONFIG_PATH}:/root/.picoclaw/config.json:ro
     environment:
       SCICLAW_MCP_URL: http://sciclaw-mcp-server:8080/mcp

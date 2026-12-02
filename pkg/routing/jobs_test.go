@@ -121,6 +121,55 @@ type safeJobError struct {
 	message string
 }
 
+func TestJobCancellationDuringPoolCreationReleasesSlot(t *testing.T) {
+	for _, sideLane := range []bool{false, true} {
+		t.Run(fmt.Sprint("sideLane=", sideLane), func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			runner := &fakeJobRunner{started: make(chan struct{})}
+			factory := func(target LoopTarget) (JobRunner, error) {
+				if strings.HasSuffix(target.Workspace, "blocked") {
+					close(started)
+					<-release
+				}
+				return runner, nil
+			}
+			pool := NewAgentLoopPoolWithFactories(func(target LoopTarget) (inboundHandler, error) { return factory(target) }, factory)
+			defer func() { close(release); pool.Close() }()
+			jm, err := NewJobManager(filepathJoin(t.TempDir(), "jobs.json"), config.JobsConfig{MaxConcurrent: 1}, nil, nil, pool.ResolveJobHandler)
+			if err != nil {
+				t.Fatal(err)
+			}
+			jm.SetSideLaneResolver(pool.ResolveBTWJobHandler)
+			ctx, cancel := context.WithCancel(context.Background())
+			target := LoopTarget{Workspace: filepathJoin(t.TempDir(), "blocked")}
+			content := "work"
+			if sideLane {
+				content = "/btw work"
+			}
+			if err := jm.Submit(ctx, target, bus.InboundMessage{Content: content}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("factory not started")
+			}
+			cancel()
+			next := LoopTarget{Workspace: filepathJoin(t.TempDir(), "next")}
+			if err := jm.Submit(context.Background(), next, bus.InboundMessage{Content: "work"}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-runner.started:
+			case <-time.After(time.Second):
+				t.Fatal("cancelled job retained semaphore slot")
+			}
+			waitForNoActiveJobs(t, jm, target.key())
+			waitForNoActiveJobs(t, jm, next.key())
+		})
+	}
+}
+
 func (e safeJobError) Error() string       { return e.raw }
 func (e safeJobError) UserMessage() string { return e.message }
 
@@ -141,7 +190,7 @@ func TestJobManagerBusyStatusAndCancel(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
@@ -231,13 +280,13 @@ func TestJobManagerAllowsBTWOverlap(t *testing.T) {
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
 		AllowBTWDuringWrite:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return writeRunner, nil
 	})
 	if err != nil {
 		t.Fatalf("NewJobManager: %v", err)
 	}
-	jm.SetSideLaneResolver(func(target LoopTarget) (JobRunner, error) {
+	jm.SetSideLaneResolver(func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return readRunner, nil
 	})
 
@@ -284,7 +333,7 @@ func TestJobManagerPlainStatusWithoutDirectionStartsNormalJob(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
@@ -320,7 +369,7 @@ func TestJobManagerDirectedStatusWithExtraWordsStartsNormalJob(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
@@ -357,7 +406,7 @@ func TestJobManagerDirectedCancelWithExtraWordsStartsNormalJob(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
@@ -393,7 +442,7 @@ func TestJobManagerDirectedStatusWithoutActiveJobsReturnsControlCard(t *testing.
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return &fakeJobRunner{}, nil
 	})
 	if err != nil {
@@ -439,13 +488,13 @@ func TestJobManagerStatusListsMultipleJobs(t *testing.T) {
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
 		AllowBTWDuringWrite:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return writeRunner, nil
 	})
 	if err != nil {
 		t.Fatalf("NewJobManager: %v", err)
 	}
-	jm.SetSideLaneResolver(func(target LoopTarget) (JobRunner, error) {
+	jm.SetSideLaneResolver(func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return readRunner, nil
 	})
 
@@ -486,7 +535,7 @@ func TestJobManagerWritesProgressAndFinalState(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return &fakeJobRunner{}, nil
 	})
 	if err != nil {
@@ -536,13 +585,13 @@ func TestJobManagerResolverFailureLogsDiagnosticWithoutLeakingIt(t *testing.T) {
 	progress := &fakeProgressMessenger{}
 	jm, err := NewJobManager(filepathJoin(t.TempDir(), "jobs.json"), config.JobsConfig{
 		Enabled: true, MaxConcurrent: 1, ProgressUpdateSeconds: 1, DiscordAsyncDefault: true,
-	}, mb, progress, func(LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(context.Context, LoopTarget) (JobRunner, error) {
 		return &fakeJobRunner{}, nil
 	})
 	if err != nil {
 		t.Fatalf("NewJobManager: %v", err)
 	}
-	jm.SetSideLaneResolver(func(LoopTarget) (JobRunner, error) {
+	jm.SetSideLaneResolver(func(context.Context, LoopTarget) (JobRunner, error) {
 		return nil, fmt.Errorf("provider creation failed: %s", rawCanary)
 	})
 
@@ -608,7 +657,7 @@ func TestJobManagerFailedJobKeepsSafeReferenceOnly(t *testing.T) {
 	}
 	jm, err := NewJobManager(filepathJoin(t.TempDir(), "jobs.json"), config.JobsConfig{
 		Enabled: true, MaxConcurrent: 1, ProgressUpdateSeconds: 1, DiscordAsyncDefault: true,
-	}, mb, progress, func(LoopTarget) (JobRunner, error) { return runner, nil })
+	}, mb, progress, func(context.Context, LoopTarget) (JobRunner, error) { return runner, nil })
 	if err != nil {
 		t.Fatalf("NewJobManager: %v", err)
 	}
@@ -656,13 +705,13 @@ func TestJobManagerBTWBusyMessageExplainsQueueOptions(t *testing.T) {
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
 		AllowBTWDuringWrite:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return writeRunner, nil
 	})
 	if err != nil {
 		t.Fatalf("NewJobManager: %v", err)
 	}
-	jm.SetSideLaneResolver(func(target LoopTarget) (JobRunner, error) {
+	jm.SetSideLaneResolver(func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return btwRunner, nil
 	})
 
@@ -710,7 +759,7 @@ func TestJobManagerRefreshesProgressDuringLongRunningPhase(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
@@ -769,13 +818,13 @@ func TestJobManagerOrdinaryResearchTurnQueuesMainLane(t *testing.T) {
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
 		AllowBTWDuringWrite:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return writeRunner, nil
 	})
 	if err != nil {
 		t.Fatalf("NewJobManager: %v", err)
 	}
-	jm.SetSideLaneResolver(func(target LoopTarget) (JobRunner, error) {
+	jm.SetSideLaneResolver(func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return readRunner, nil
 	})
 
@@ -843,7 +892,7 @@ func TestJobManagerQueuedSubmissionRollbackOnProgressFailure(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
@@ -907,7 +956,7 @@ func TestJobManagerReplyToQueuedCardCancelsJob(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
@@ -968,7 +1017,7 @@ func TestJobManagerReplyToQueuedCardForcesJob(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
@@ -1037,7 +1086,7 @@ func TestJobManagerReplyToCardStatusRefreshesCanonicalCard(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
@@ -1169,7 +1218,7 @@ func TestJobManagerRestartInterruptsOnlyRunningJobsAndPreservesQueuedBacklog(t *
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, progress, func(target LoopTarget) (JobRunner, error) {
+	}, mb, progress, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return runner, nil
 	})
 	if err != nil {
@@ -1265,7 +1314,7 @@ func TestJobManagerRestoresCounterFromStore(t *testing.T) {
 		MaxConcurrent:         1,
 		ProgressUpdateSeconds: 1,
 		DiscordAsyncDefault:   true,
-	}, mb, &fakeProgressMessenger{}, func(target LoopTarget) (JobRunner, error) {
+	}, mb, &fakeProgressMessenger{}, func(_ context.Context, target LoopTarget) (JobRunner, error) {
 		return &fakeJobRunner{}, nil
 	})
 	if err != nil {

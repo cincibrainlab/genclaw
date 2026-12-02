@@ -568,6 +568,8 @@ func TestHandleEmailPersistsManagedSettings(t *testing.T) {
 func TestHandleSkillsReadsResolvedSkillSources(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("SCICLAW_HOME", "")
+	t.Setenv("SCICLAW_STATE_HOME", "")
 
 	oldWD, err := os.Getwd()
 	if err != nil {
@@ -578,7 +580,7 @@ func TestHandleSkillsReadsResolvedSkillSources(t *testing.T) {
 	}
 	defer func() { _ = os.Chdir(oldWD) }()
 
-	cfgDir := filepath.Join(home, "sciclaw")
+	cfgDir := paths.UserHome()
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatalf("mkdir config dir: %v", err)
 	}

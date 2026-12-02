@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -34,18 +36,37 @@ type Artifact struct {
 
 type SessionManager struct {
 	sessions map[string]*Session
+	files    map[string]string
 	mu       sync.RWMutex
-	storage  string
-	loadErr  error
+	// ponytail: serialize saves per manager; use per-key locks if throughput requires it.
+	saveMu     sync.Mutex
+	storage    string
+	loadErr    error
+	storageErr error
 }
 
 var (
-	// Keep gateway startup/routing responsive even if cloud-backed folders stall.
-	sessionLoadTimeout  = 750 * time.Millisecond
 	sessionSaveWarnTime = 750 * time.Millisecond
-	errSessionLoadTimed = errors.New("session load timed out")
 	readDir             = os.ReadDir
 	readFile            = os.ReadFile
+	linkSessionFile     = os.Link
+	syncSessionDir      = func(path string) error {
+		// Windows cannot flush a directory using Go's read-only directory handle.
+		// File data is synced, but rename durability across a crash is not guaranteed.
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		dir, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		err = dir.Sync()
+		closeErr := dir.Close()
+		if err != nil {
+			return err
+		}
+		return closeErr
+	}
 )
 
 const (
@@ -72,12 +93,34 @@ const compactToolMessagePrefix = "Tool output from `"
 func NewSessionManager(storage string, legacy ...string) *SessionManager {
 	sm := &SessionManager{
 		sessions: make(map[string]*Session),
+		files:    make(map[string]string),
 		storage:  storage,
 	}
 
 	if storage != "" {
-		os.MkdirAll(storage, 0755)
-		if err := sm.loadSessionsWithTimeout(sessionLoadTimeout, legacy...); err != nil {
+		if err := os.MkdirAll(storage, 0700); err != nil {
+			sm.storageErr = err
+			sm.loadErr = err
+			return sm
+		}
+		if info, err := os.Stat(storage); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm()&0022 != 0) {
+			if err == nil {
+				err = fmt.Errorf("session directory is writable by other users: %s", storage)
+			}
+			sm.storageErr = err
+			sm.loadErr = err
+			return sm
+		}
+		err := sm.loadSessions()
+		if err == nil {
+			for _, dir := range legacy {
+				if err = sm.loadSessionsFrom(dir, true); err != nil && !os.IsNotExist(err) {
+					break
+				}
+				err = nil
+			}
+		}
+		if err != nil {
 			sm.loadErr = err
 			logger.WarnCF("session", "Session preload skipped", map[string]interface{}{
 				"storage": storage,
@@ -91,6 +134,9 @@ func NewSessionManager(storage string, legacy ...string) *SessionManager {
 func (sm *SessionManager) GetOrCreate(key string) *Session {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return nil
+	}
 
 	session, ok := sm.sessions[key]
 	if ok {
@@ -120,6 +166,9 @@ func (sm *SessionManager) AddMessage(sessionKey, role, content string) {
 func (sm *SessionManager) AddFullMessage(sessionKey string, msg providers.Message) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return
+	}
 
 	session, ok := sm.sessions[sessionKey]
 	if !ok {
@@ -191,11 +240,6 @@ func (sm *SessionManager) LoadError() error {
 	return sm.loadErr
 }
 
-// IsLoadTimedOut reports whether a session preload failure timed out.
-func IsLoadTimedOut(err error) bool {
-	return errors.Is(err, errSessionLoadTimed)
-}
-
 func (sm *SessionManager) RegisterArtifacts(sessionKey string, artifacts ...Artifact) {
 	if len(artifacts) == 0 {
 		return
@@ -203,6 +247,9 @@ func (sm *SessionManager) RegisterArtifacts(sessionKey string, artifacts ...Arti
 
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return
+	}
 
 	session, ok := sm.sessions[sessionKey]
 	if !ok {
@@ -395,6 +442,9 @@ func (sm *SessionManager) Snapshot(key string) (Session, bool) {
 func (sm *SessionManager) ReplaceHistory(sessionKey string, history []providers.Message) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return
+	}
 
 	stored, ok := sm.sessions[sessionKey]
 	if !ok || stored == nil {
@@ -428,6 +478,9 @@ func (sm *SessionManager) GetSummary(key string) string {
 func (sm *SessionManager) SetSummary(key string, summary string) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return
+	}
 
 	session, ok := sm.sessions[key]
 	if ok {
@@ -439,6 +492,9 @@ func (sm *SessionManager) SetSummary(key string, summary string) {
 func (sm *SessionManager) TruncateHistory(key string, keepLast int) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
+	if sm.loadErr != nil {
+		return
+	}
 
 	session, ok := sm.sessions[key]
 	if !ok {
@@ -460,9 +516,17 @@ func (sm *SessionManager) TruncateHistory(key string, keepLast int) {
 }
 
 func (sm *SessionManager) Save(key string) error {
+	if err := sm.LoadError(); err != nil {
+		return err
+	}
 	if sm.storage == "" {
 		return nil
 	}
+	if sm.storageErr != nil {
+		return sm.storageErr
+	}
+	sm.saveMu.Lock()
+	defer sm.saveMu.Unlock()
 	saveStartedAt := time.Now()
 
 	// Validate key to avoid invalid filenames and path traversal.
@@ -491,6 +555,7 @@ func (sm *SessionManager) Save(key string) error {
 		Created: stored.Created,
 		Updated: stored.Updated,
 	}
+	filename := sm.files[key]
 	if len(stored.Messages) > 0 {
 		snapshot.Messages = make([]providers.Message, len(stored.Messages))
 		copy(snapshot.Messages, stored.Messages)
@@ -517,7 +582,10 @@ func (sm *SessionManager) Save(key string) error {
 		return err
 	}
 
-	sessionPath := filepath.Join(sm.storage, key+".json")
+	if filename == "" {
+		filename = key + ".json"
+	}
+	sessionPath := filepath.Join(sm.storage, filename)
 	tmpFile, err := os.CreateTemp(sm.storage, "session-*.tmp")
 	if err != nil {
 		if strings.HasPrefix(key, "discord:") {
@@ -549,7 +617,7 @@ func (sm *SessionManager) Save(key string) error {
 		}
 		return err
 	}
-	if err := tmpFile.Chmod(0644); err != nil {
+	if err := tmpFile.Chmod(0600); err != nil {
 		_ = tmpFile.Close()
 		if strings.HasPrefix(key, "discord:") {
 			logger.WarnCF("session", "Session save chmod failed", map[string]interface{}{
@@ -582,7 +650,56 @@ func (sm *SessionManager) Save(key string) error {
 		return err
 	}
 
-	if err := os.Rename(tmpPath, sessionPath); err != nil {
+	// Only replace a file that still belongs to this session. A migrated
+	// alias may live under a different filename, and canonical names can
+	// already contain a different session.
+	replace := false
+	info, statErr := os.Lstat(sessionPath)
+	if statErr == nil && info.Mode().IsRegular() {
+		existing, readErr := os.ReadFile(sessionPath)
+		if readErr != nil {
+			return readErr
+		}
+		var current struct {
+			Key string `json:"key"`
+		}
+		replace = json.Unmarshal(existing, &current) == nil && current.Key == key
+	} else if statErr != nil && !os.IsNotExist(statErr) {
+		return statErr
+	}
+	if replace {
+		err = os.Rename(tmpPath, sessionPath)
+		if err == nil {
+			cleanup = false
+		}
+	} else {
+		// Link rather than rename to ensure an occupied destination is never
+		// replaced, including one created after the check above.
+		base := strings.TrimSuffix(filepath.Base(tmpPath), ".tmp")
+		for i := 0; ; i++ {
+			err = linkSessionFile(tmpPath, sessionPath)
+			if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EPERM) {
+				// Without hard links, atomically rename into an unoccupied name.
+				// This assumes no other process creates session files concurrently.
+				_, statErr := os.Lstat(sessionPath)
+				if os.IsNotExist(statErr) {
+					err = os.Rename(tmpPath, sessionPath)
+					if err == nil {
+						cleanup = false
+					}
+				} else if statErr != nil {
+					err = statErr
+				} else {
+					err = os.ErrExist
+				}
+			}
+			if !errors.Is(err, os.ErrExist) {
+				break
+			}
+			sessionPath = filepath.Join(sm.storage, fmt.Sprintf("%s-%d.json", base, i))
+		}
+	}
+	if err != nil {
 		if strings.HasPrefix(key, "discord:") {
 			logger.WarnCF("session", "Session save rename failed", map[string]interface{}{
 				"session_key": key,
@@ -593,7 +710,12 @@ func (sm *SessionManager) Save(key string) error {
 		}
 		return err
 	}
-	cleanup = false
+	sm.mu.Lock()
+	sm.files[key] = filepath.Base(sessionPath)
+	sm.mu.Unlock()
+	if err := syncSessionDir(sm.storage); err != nil {
+		return err
+	}
 	if strings.HasPrefix(key, "discord:") {
 		elapsed := time.Since(saveStartedAt)
 		fields := map[string]interface{}{
@@ -620,6 +742,9 @@ func (sm *SessionManager) loadSessionsFrom(storage string, onlyMissing bool) err
 		return err
 	}
 
+	loaded := make(map[string]*Session)
+	names := make(map[string]string)
+	regular := make(map[string]bool)
 	for _, file := range files {
 		if file.IsDir() {
 			continue
@@ -632,51 +757,34 @@ func (sm *SessionManager) loadSessionsFrom(storage string, onlyMissing bool) err
 		sessionPath := filepath.Join(storage, file.Name())
 		data, err := readFile(sessionPath)
 		if err != nil {
-			continue
+			return fmt.Errorf("read session %s: %w", sessionPath, err)
 		}
 
 		var session Session
 		if err := json.Unmarshal(data, &session); err != nil {
+			return fmt.Errorf("parse session %s: %w", sessionPath, err)
+		}
+
+		isRegular := file.Type().IsRegular()
+		if regular[session.Key] && !isRegular {
 			continue
 		}
-
-		sm.mu.Lock()
-		if _, exists := sm.sessions[session.Key]; !onlyMissing || !exists {
-			sm.sessions[session.Key] = &session
-		}
-		sm.mu.Unlock()
+		loaded[session.Key] = &session
+		names[session.Key] = file.Name()
+		regular[session.Key] = isRegular
 	}
-
-	return nil
-}
-
-func (sm *SessionManager) loadSessionsWithTimeout(timeout time.Duration, legacy ...string) error {
-	load := func() error {
-		if err := sm.loadSessions(); err != nil {
-			return err
-		}
-		for _, dir := range legacy {
-			if err := sm.loadSessionsFrom(dir, true); err != nil && !os.IsNotExist(err) {
-				return err
+	sm.mu.Lock()
+	for key, session := range loaded {
+		if _, exists := sm.sessions[key]; !onlyMissing || !exists {
+			sm.sessions[key] = session
+			if !onlyMissing {
+				sm.files[key] = names[key]
 			}
 		}
-		return nil
 	}
-	if timeout <= 0 {
-		return load()
-	}
+	sm.mu.Unlock()
 
-	done := make(chan error, 1)
-	go func() {
-		done <- load()
-	}()
-
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(timeout):
-		return errSessionLoadTimed
-	}
+	return nil
 }
 
 func formatArtifactLines(artifacts []Artifact, workspace string, limit int) []string {

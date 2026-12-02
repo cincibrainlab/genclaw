@@ -47,6 +47,7 @@ type Result struct {
 	DirsCreated    int
 	Warnings       []string
 	Errors         []error
+	unifyReceipt   string
 }
 
 func Run(opts Options) (*Result, error) {
