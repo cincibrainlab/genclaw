@@ -78,7 +78,10 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	var calls atomic.Int32
 	var oversized atomic.Bool
 	var largeMode atomic.Int32
+	var requests atomic.Int32
+	const repoDefinition = `{"name":"repo_read","description":"Read repository metadata and details","inputSchema":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"method":{"type":"string","enum":["get","list","search"],"description":"schema_only_marker"},"page":{"type":"integer"},"perPage":{"type":"integer"}},"required":["method"]},"annotations":{"readOnlyHint":true}}`
 	mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		if r.Header.Get("Authorization") == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -89,6 +92,9 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 		var req struct {
 			ID     int    `json:"id"`
 			Method string `json:"method"`
+			Params struct {
+				Cursor string `json:"cursor"`
+			} `json:"params"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
@@ -112,7 +118,11 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 				json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": req.ID, "result": map[string]interface{}{"tools": tools}})
 				return
 			}
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"example","description":"Read example","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}},{"name":"project_read","description":"project schema","inputSchema":{"type":"object"}},{"name":"create_or_update_file"},{"name":"get_repository_tree"},{"name":"delete_file"}]}}`, req.ID)
+			if req.Params.Cursor == "later" {
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[%s]}}`, req.ID, repoDefinition)
+				return
+			}
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"nextCursor":"later","tools":[{"name":"example","description":"Read example","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}},{"name":"project_read","description":"project schema","inputSchema":{"type":"object"}},{"name":"create_or_update_file"},{"name":"get_repository_tree"},{"name":"delete_file"}]}}`, req.ID)
 		case "tools/call":
 			calls.Add(1)
 			if oversized.Load() {
@@ -132,6 +142,66 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	ctx := prototypeDM(nil, &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "user"}}})
 	if result := tool.Execute(context.Background(), map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError {
 		t.Fatal("missing identity allowed")
+	}
+	t.Run("metadata query", func(t *testing.T) {
+		for _, tc := range []struct {
+			query string
+			want  []string
+		}{
+			{"  RePo_ReAd  ", []string{"repo_read"}},
+			{"METADATA AND DETAILS", []string{"repo_read"}},
+			{"read", []string{"example", "project_read", "repo_read"}},
+			{"delete_file", []string{"delete_file"}},
+			{"schema_only_marker", []string{}},
+			{"no_such_operation", []string{}},
+		} {
+			t.Run(tc.query, func(t *testing.T) {
+				before := calls.Load()
+				result := tool.Execute(ctx, map[string]interface{}{"query": tc.query})
+				var metadata struct {
+					Tools   []json.RawMessage `json:"tools"`
+					Message string            `json:"message"`
+				}
+				if result.IsError || len(result.ForLLM) > 4000 || json.Unmarshal([]byte(result.ForLLM), &metadata) != nil || metadata.Tools == nil || len(metadata.Tools) != len(tc.want) {
+					t.Fatalf("query did not return bounded matching definitions: %s", result.ForLLM)
+				}
+				for index, raw := range metadata.Tools {
+					var definition struct {
+						Name string `json:"name"`
+					}
+					if json.Unmarshal(raw, &definition) != nil || definition.Name != tc.want[index] {
+						t.Fatalf("unexpected query definition: %s", raw)
+					}
+					if definition.Name == "repo_read" && string(raw) != repoDefinition {
+						t.Fatalf("full advertised schema and annotations not preserved: %s", raw)
+					}
+				}
+				if len(tc.want) == 0 && !strings.Contains(metadata.Message, "No matching") {
+					t.Fatalf("no-match response needs guidance: %s", result.ForLLM)
+				}
+				if calls.Load() != before {
+					t.Fatal("metadata query invoked an operation")
+				}
+			})
+		}
+	})
+	for _, invalid := range []map[string]interface{}{
+		{"query": nil}, {"query": 42}, {"query": true}, {"query": []interface{}{}}, {"query": map[string]interface{}{}},
+		{"query": ""}, {"query": " \t"},
+		{"query": "repository", "tool": "repo_read"}, {"query": "repository", "tool": nil},
+		{"query": "repository", "arguments": nil}, {"query": "repository", "arguments": map[string]interface{}{}},
+	} {
+		beforeAdmission, beforeRequest := admissions.Load(), requests.Load()
+		result := tool.Execute(ctx, invalid)
+		if !result.IsError || !strings.Contains(result.ForLLM, "query") || admissions.Load() != beforeAdmission || requests.Load() != beforeRequest {
+			t.Fatalf("invalid query reached side effects or lacked useful error: %v: %s", invalid, result.ForLLM)
+		}
+	}
+	if result := tool.Execute(context.Background(), map[string]interface{}{"query": "repository"}); !result.IsError || !strings.Contains(result.ForLLM, "DM") {
+		t.Fatal("query bypassed personal DM gate")
+	}
+	if result := newNativePrototypeTool(mcp.URL, socket, filepath.Join(dir, "missing")).Execute(ctx, map[string]interface{}{"query": "repository"}); !result.IsError || !strings.Contains(result.ForLLM, "credential") {
+		t.Fatal("query bypassed connector credential gate")
 	}
 	beforeUnknown := calls.Load()
 	if result := tool.Execute(ctx, map[string]interface{}{"tool": "get_file", "arguments": map[string]interface{}{"owner": "example", "repo": "demo", "path": "test.txt", "ref": "main"}}); !result.IsError || !strings.Contains(result.ForLLM, "not advertised") || !strings.Contains(result.ForLLM, "omit") {
@@ -168,6 +238,9 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	untrusted := NewNativeLocalPrototypeTool(impostor.URL, socket, keyPath)
 	if result := untrusted.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError || admissions.Load() != beforeTrust {
 		t.Fatal("untrusted 401 endpoint was allowed to obtain a connector job")
+	}
+	if result := untrusted.Execute(ctx, map[string]interface{}{"query": "repository"}); !result.IsError || admissions.Load() != beforeTrust {
+		t.Fatal("query bypassed endpoint trust gate")
 	}
 	if err := os.Chmod(keyPath+".mcp-endpoint", 0644); err != nil {
 		t.Fatal(err)
@@ -274,9 +347,15 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	if admissions.Load() != before {
 		t.Fatal("connector was called for an anonymously accessible MCP endpoint")
 	}
-	for _, mode := range []int32{1, 2} {
+	if result := newNativePrototypeTool(open.URL, socket, keyPath).Execute(ctx, map[string]interface{}{"query": "repository"}); !result.IsError || admissions.Load() != before {
+		t.Fatal("query bypassed endpoint authentication gate")
+	}
+	for _, mode := range []int32{1, 2, 3} {
 		beforeMetadata := calls.Load()
 		largeMode.Store(mode)
+		if mode == 3 {
+			largeMode.Store(1)
+		}
 		offset := 0
 		var whole strings.Builder
 		var digest string
@@ -287,6 +366,9 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 			}
 			if mode == 1 {
 				args["tool"] = "large"
+			}
+			if mode == 3 {
+				args["query"] = "界"
 			}
 			result := local.Execute(ctx, args)
 			var chunk struct {
@@ -310,7 +392,7 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 			}
 			offset = *chunk.NextOffset
 		}
-		if !json.Valid([]byte(whole.String())) || (mode == 1 && !strings.Contains(whole.String(), strings.Repeat("界", 2000))) || (mode == 2 && !strings.Contains(whole.String(), "operation_0499")) {
+		if !json.Valid([]byte(whole.String())) || ((mode == 1 || mode == 3) && !strings.Contains(whole.String(), strings.Repeat("界", 2000))) || (mode == 2 && !strings.Contains(whole.String(), "operation_0499")) {
 			t.Fatal("large metadata was incomplete")
 		}
 		if fmt.Sprintf("%x", sha256.Sum256([]byte(whole.String()))) != digest {
@@ -332,6 +414,24 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	largeMode.Store(2)
 	if result := local.Execute(ctx, map[string]interface{}{"offset": strconv.Itoa(original.NextOffset), "metadata_sha256": original.SHA256}); !result.IsError {
 		t.Fatal("changed metadata accepted as continuation")
+	}
+	largeMode.Store(1)
+	queryPage := local.Execute(ctx, map[string]interface{}{"query": "large"})
+	if queryPage.IsError || json.Unmarshal([]byte(queryPage.ForLLM), &original) != nil || original.NextOffset == 0 {
+		t.Fatal("query did not automatically page large metadata")
+	}
+	for _, query := range []string{"界", "no_match"} {
+		result := local.Execute(ctx, map[string]interface{}{"query": query, "offset": strconv.Itoa(original.NextOffset), "metadata_sha256": original.SHA256})
+		if query == "界" && result.IsError {
+			t.Fatal("equivalent filtered results rejected the original digest")
+		}
+		if query == "no_match" && !result.IsError {
+			t.Fatal("changed filtered query result accepted original digest")
+		}
+	}
+	largeMode.Store(2)
+	if result := local.Execute(ctx, map[string]interface{}{"query": "large", "offset": strconv.Itoa(original.NextOffset), "metadata_sha256": original.SHA256}); !result.IsError {
+		t.Fatal("changed advertised query metadata accepted original digest")
 	}
 	beforeCall := calls.Load()
 	if result := local.Execute(ctx, map[string]interface{}{"tool": "delete_file", "arguments": map[string]interface{}{}, "offset": "0"}); !result.IsError || calls.Load() != beforeCall {
