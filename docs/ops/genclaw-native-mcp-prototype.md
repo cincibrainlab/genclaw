@@ -53,11 +53,16 @@ no-match guidance), not the query text. Changed result bytes reject the old
 digest; queries yielding identical result bytes can share a digest. A broad
 query or large schema may still require multiple metadata requests.
 
-The reported benchmark was native: 4 model calls / 37,767 tokens / 10.610s,
+The original baseline benchmark was native: 4 model calls / 37,767 tokens / 10.610s,
 versus tagged release: 2 calls / 18,904 tokens / 6.963s, with 807ms native tool
 work. Returning the schema during search makes the separate inspection turn
-optional. This change has mock-test evidence only; no new live benchmark or
-latency improvement is claimed.
+optional. Synthetic tests establish the metadata contract, not performance.
+The subsequent [live parent/candidate benchmark](native-mcp-metadata-performance-2026-12-02.md)
+reported median parent 47,120 tokens / 14.744s / 5 model calls versus candidate
+56,928 tokens / 16.400s / 6 calls: 20.8% more tokens and 11.2% longer.
+**Performance acceptance failed.** The candidate remains a blocked draft in
+the inherited unsafe/nonmerge sandbox, not a completed fix for #85. Do not
+mark ready, merge, or deploy; no latency improvement is claimed.
 
 ## Local-only configuration
 

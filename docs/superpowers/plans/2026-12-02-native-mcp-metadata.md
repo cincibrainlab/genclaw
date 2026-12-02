@@ -79,8 +79,9 @@
   `native-mcp-metadata-{red,green,tools,all,mutation}.txt`. No secrets or runtime
   logs were added to the repository.
 - Limitations: `repo_read` size evidence uses a representative synthetic schema,
-  not the live endpoint's current schema; no live benchmark was run. Large or
-  broad searches can still page. No production-safety claim; PR #84's UNSAFE /
+  not the live endpoint's current schema; no live benchmark had been run at
+  Chloe's handoff. Max's subsequent failed live acceptance is recorded below.
+  Large or broad searches can still page. No production-safety claim; PR #84's UNSAFE /
   nonmerge designation and unresolved write/authentication risks remain.
 - Ruling: `apply_patch` is unavailable (not exposed and executable search found
   none), so scoped Python text edits were used in the verified worktree.
