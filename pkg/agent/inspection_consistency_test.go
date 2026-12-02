@@ -46,17 +46,24 @@ func writeInspectionSession(t *testing.T, path, content string) string {
 }
 
 func TestBootstrapInspectionMatchesLivePrecedence(t *testing.T) {
-	for _, mode := range []string{"workspace", "empty workspace", "profile", "shared", "whitespace shared", "unreadable workspace"} {
+	for _, mode := range []string{"workspace", "empty workspace", "profile", "shared", "whitespace shared", "empty shared default", "blank shared default", "unreadable workspace"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg, _ := inspectionTestConfig(t)
 			workspace, shared := cfg.WorkspacePath(), cfg.SharedWorkspacePath()
+			if mode == "empty shared default" || mode == "blank shared default" {
+				shared = paths.DefaultWorkspace()
+				cfg.Agents.Defaults.SharedWorkspace = ""
+				if mode == "blank shared default" {
+					cfg.Agents.Defaults.SharedWorkspace = " \t "
+				}
+			}
 			writeInspectionSession(t, filepath.Join(paths.WorkspaceStateDir(workspace), "sessions", "chat.json"), "question")
 			writeInspectionFixture(t, filepath.Join(shared, "TOOLS.md"), "shared instructions")
 			wantSource, wantContent := shared, "shared instructions"
 			if mode == "whitespace shared" {
 				cfg.Agents.Defaults.SharedWorkspace = "  " + shared + "  "
 			}
-			if mode != "shared" && mode != "whitespace shared" {
+			if mode != "shared" && mode != "whitespace shared" && mode != "empty shared default" && mode != "blank shared default" {
 				writeInspectionFixture(t, filepath.Join(paths.ProfileDir(), "TOOLS.md"), "profile instructions")
 				wantSource, wantContent = paths.ProfileDir(), "profile instructions"
 			}

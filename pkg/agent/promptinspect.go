@@ -229,6 +229,10 @@ func InspectPrompt(cfg *config.Config, opts PromptInspectOptions) (*PromptInspec
 	return report, nil
 }
 
+func WorkspaceSessionPath(workspace, sessionKey string) (string, error) {
+	return workspaceSessionPath(workspace, sessionKey)
+}
+
 func workspaceSessionPath(workspace, sessionKey string) (string, error) {
 	storage, legacy := workspaceSessionDirs(workspace, paths.WorkspaceStateDir(workspace))
 	for _, dir := range append([]string{storage}, legacy...) {
@@ -258,7 +262,7 @@ func inspectBootstrapFiles(workspace, sharedWorkspace string) ([]PromptFileBreak
 	var joined strings.Builder
 	total := 0
 	for _, name := range files {
-		for _, candidate := range bootstrapCandidates(workspace, strings.TrimSpace(sharedWorkspace), name) {
+		for _, candidate := range bootstrapCandidates(workspace, effectiveSharedWorkspace(sharedWorkspace), name) {
 			data, err := os.ReadFile(candidate)
 			if err != nil {
 				continue

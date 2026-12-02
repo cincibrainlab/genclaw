@@ -13,7 +13,6 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/paths"
 )
 
 var promptLookPath = exec.LookPath
@@ -279,14 +278,8 @@ func resolvePromptInspectWorkspace(cfg interface {
 }
 
 func sessionExistsForWorkspace(workspace, sessionKey string) bool {
-	for _, dir := range []string{
-		filepath.Join(paths.WorkspaceStateDir(workspace), "sessions"),
-	} {
-		if _, err := os.Stat(filepath.Join(dir, sessionKey+".json")); err == nil {
-			return true
-		}
-	}
-	return false
+	_, err := agent.WorkspaceSessionPath(workspace, sessionKey)
+	return err == nil
 }
 
 func resolvePromptHelperBinaryPath(explicit, defaultName string, lookPath func(string) (string, error), fallbackDirs []string) (string, error) {

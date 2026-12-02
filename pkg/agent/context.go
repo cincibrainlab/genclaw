@@ -56,6 +56,14 @@ func defaultSharedWorkspaceDir() string {
 	return paths.DefaultWorkspace()
 }
 
+func effectiveSharedWorkspace(sharedWorkspace string) string {
+	sharedWorkspace = strings.TrimSpace(sharedWorkspace)
+	if sharedWorkspace == "" {
+		return defaultSharedWorkspaceDir()
+	}
+	return sharedWorkspace
+}
+
 func resolveGlobalSkillsDir(sharedWorkspace string) string {
 	if strings.TrimSpace(sharedWorkspace) != "" && filepath.Clean(sharedWorkspace) != filepath.Clean(paths.DefaultWorkspace()) {
 		return filepath.Join(sharedWorkspace, "skills")
@@ -91,9 +99,7 @@ func NewContextBuilder(workspace string, sharedWorkspace ...string) *ContextBuil
 	if len(sharedWorkspace) > 0 {
 		sharedRoot = strings.TrimSpace(sharedWorkspace[0])
 	}
-	if sharedRoot == "" {
-		sharedRoot = defaultSharedWorkspaceDir()
-	}
+	sharedRoot = effectiveSharedWorkspace(sharedRoot)
 	globalSkillsDir := resolveGlobalSkillsDir(sharedRoot)
 
 	return &ContextBuilder{
