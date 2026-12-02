@@ -382,11 +382,8 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 	} else {
 		workspaceState = securedState
 	}
-	var legacySessions []string
-	if paths.ValidateWorkspace(workspace) == nil && (paths.LegacyRuntime() || !paths.IsPicoClawPath(filepath.Join(workspace, "sessions"))) && filepath.Clean(workspaceState) != filepath.Clean(workspace) {
-		legacySessions = append(legacySessions, filepath.Join(workspace, "sessions"))
-	}
-	sessionsManager := session.NewSessionManager(filepath.Join(workspaceState, "sessions"), legacySessions...)
+	storage, legacySessions := workspaceSessionDirs(workspace, workspaceState)
+	sessionsManager := session.NewSessionManager(storage, legacySessions...)
 	discordArchiveMgr := discordarchive.NewManager(workspace, sessionsManager, cfg.Channels.Discord.Archive)
 
 	// Create state manager for atomic state persistence

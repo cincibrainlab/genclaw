@@ -124,13 +124,13 @@ func InspectPrompt(cfg *config.Config, opts PromptInspectOptions) (*PromptInspec
 	if sessionKey == "" {
 		return nil, fmt.Errorf("session key is required")
 	}
-	workspaceState := paths.WorkspaceStateDir(workspace)
 	sessionPath, err := workspaceSessionPath(workspace, sessionKey)
 	if err != nil {
 		return nil, err
 	}
 
-	sm := session.NewSessionManager(filepath.Join(workspaceState, "sessions"))
+	storage, legacy := workspaceSessionDirs(workspace, paths.WorkspaceStateDir(workspace))
+	sm := session.NewSessionManager(storage, legacy...)
 	sess, ok := sm.Snapshot(sessionKey)
 	if !ok {
 		if loadErr := sm.LoadError(); loadErr != nil {
@@ -230,13 +230,9 @@ func InspectPrompt(cfg *config.Config, opts PromptInspectOptions) (*PromptInspec
 }
 
 func workspaceSessionPath(workspace, sessionKey string) (string, error) {
-	candidates := []string{
-		filepath.Join(paths.WorkspaceStateDir(workspace), "sessions", sessionKey+".json"),
-	}
-	if paths.LegacyRuntime() {
-		candidates = append(candidates, filepath.Join(workspace, "sessions", sessionKey+".json"))
-	}
-	for _, candidate := range candidates {
+	storage, legacy := workspaceSessionDirs(workspace, paths.WorkspaceStateDir(workspace))
+	for _, dir := range append([]string{storage}, legacy...) {
+		candidate := filepath.Join(dir, sessionKey+".json")
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate, nil
 		}
@@ -258,28 +254,12 @@ The following skills extend your capabilities. To use a skill, read its SKILL.md
 
 func inspectBootstrapFiles(workspace, sharedWorkspace string) ([]PromptFileBreakdown, string, int) {
 	files := []string{"AGENTS.md", "HOOKS.md", "SOUL.md", "USER.md", "IDENTITY.md", "TOOLS.md"}
-	profile := paths.ProfileDir()
-	primary := filepath.Clean(workspace)
-	fallback := filepath.Clean(strings.TrimSpace(sharedWorkspace))
 	out := make([]PromptFileBreakdown, 0, len(files))
 	var joined strings.Builder
 	total := 0
 	for _, name := range files {
-		candidates := []struct {
-			path   string
-			source string
-		}{
-			{path: filepath.Join(profile, name), source: profile},
-			{path: filepath.Join(primary, name), source: primary},
-		}
-		if fallback != "" && fallback != "." && fallback != primary {
-			candidates = append(candidates, struct {
-				path   string
-				source string
-			}{path: filepath.Join(fallback, name), source: fallback})
-		}
-		for _, candidate := range candidates {
-			data, err := os.ReadFile(candidate.path)
+		for _, candidate := range bootstrapCandidates(workspace, strings.TrimSpace(sharedWorkspace), name) {
+			data, err := os.ReadFile(candidate)
 			if err != nil {
 				continue
 			}
@@ -287,8 +267,8 @@ func inspectBootstrapFiles(workspace, sharedWorkspace string) ([]PromptFileBreak
 			chars := len(block)
 			out = append(out, PromptFileBreakdown{
 				Name:            name,
-				Path:            candidate.path,
-				SourceWorkspace: candidate.source,
+				Path:            candidate,
+				SourceWorkspace: filepath.Dir(candidate),
 				Chars:           chars,
 				EstimatedTokens: estimateTokens(chars),
 			})

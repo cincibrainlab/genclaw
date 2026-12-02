@@ -84,7 +84,8 @@ func BuildPromptEnvelope(cfg *config.Config, opts PromptInspectOptions) (*Prompt
 		return nil, err
 	}
 
-	sm := session.NewSessionManager(filepath.Join(workspaceState, "sessions"))
+	storage, legacy := workspaceSessionDirs(workspace, workspaceState)
+	sm := session.NewSessionManager(storage, legacy...)
 	sess, ok := sm.Snapshot(sessionKey)
 	if !ok {
 		if loadErr := sm.LoadError(); loadErr != nil {
