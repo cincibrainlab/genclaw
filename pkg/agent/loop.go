@@ -191,13 +191,24 @@ var localPrefetchCitationKeywords = []string{
 	"literature review", "systematic review", "meta-analysis", "et al",
 }
 
+func registerNativePrototypeTools(registry *tools.ToolRegistry, cfg *config.Config, localMode bool) {
+	nativeTools, err := tools.NewNativePrototypeTools(cfg.Tools.NativeMCP.Endpoint, cfg.Tools.NativeMCP.ConnectorSocket, cfg.Tools.NativeMCP.ControlKeyFile, localMode)
+	if err != nil {
+		logger.ErrorCF("agent", "Native MCP catalog unavailable; native tools disabled", nil)
+		return
+	}
+	for _, tool := range nativeTools {
+		registry.Register(tool)
+	}
+}
+
 // createToolRegistry creates a tool registry with common tools.
 // This is shared between main agent and subagents.
 func createToolRegistry(workspace string, restrict bool, cfg *config.Config, msgBus *bus.MessageBus, profile ToolProfile) *tools.ToolRegistry {
 	registry := tools.NewToolRegistry()
 	if cfg.Channels.Discord.LocalDMOnly {
 		if cfg.Tools.NativeMCP.Enabled {
-			registry.Register(tools.NewNativeLocalPrototypeTool(cfg.Tools.NativeMCP.Endpoint, cfg.Tools.NativeMCP.ConnectorSocket, cfg.Tools.NativeMCP.ControlKeyFile))
+			registerNativePrototypeTools(registry, cfg, true)
 		}
 		if profile.isSideLane() {
 			return registry.Filtered(tools.ReadOnlyCompatibleTool)
@@ -241,7 +252,7 @@ func createToolRegistry(workspace string, restrict bool, cfg *config.Config, msg
 
 	registry.Register(tools.NewRememberTool(workspace, restrict))
 	if cfg.Tools.NativeMCP.Enabled {
-		registry.Register(tools.NewNativePrototypeTool(cfg.Tools.NativeMCP.Endpoint, cfg.Tools.NativeMCP.ConnectorSocket, cfg.Tools.NativeMCP.ControlKeyFile))
+		registerNativePrototypeTools(registry, cfg, false)
 	} else {
 		giteaTool := tools.NewGiteaMCPTool(workspace, restrict)
 		giteaTool.SetSharedWorkspacePolicy(sharedWorkspace, sharedReadOnly)

@@ -150,8 +150,20 @@ func TestDirectConnectorProcessReadOnly(t *testing.T) {
 		t.Fatal("Atomic callback failed")
 	}
 	ctx := prototypeDM(nil, &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "user"}}})
-	tool := NewNativeLocalPrototypeTool(mcp.URL, socket, controlFile)
-	result := tool.Execute(ctx, map[string]interface{}{"tool": "get_repository_tree", "arguments": map[string]interface{}{"owner": "test", "repo": "test", "tree_sha": "main"}})
+	nativeTools, err := NewNativePrototypeTools(mcp.URL, socket, controlFile, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tool Tool
+	for _, candidate := range nativeTools {
+		if candidate.Name() == "atomicqms_get_repository_tree" {
+			tool = candidate
+		}
+	}
+	if tool == nil {
+		t.Fatal("tree adapter missing")
+	}
+	result := tool.Execute(ctx, map[string]interface{}{"owner": "test", "repo": "test", "tree_sha": "main"})
 	if result.IsError || !strings.Contains(result.ForLLM, "README.md") {
 		t.Fatal("read-only end-to-end call failed")
 	}

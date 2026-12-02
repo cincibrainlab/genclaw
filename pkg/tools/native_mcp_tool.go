@@ -8,65 +8,58 @@ package tools
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 )
 
 type nativePrototypeTool struct {
 	endpoint, socket, controlFile string
 	localWrite                    bool
 	localMode                     bool
+	operations                    map[string]bool
 }
 
-func newNativePrototypeTool(endpoint, socket, controlFile string) *nativePrototypeTool {
-	return &nativePrototypeTool{endpoint: endpoint, socket: socket, controlFile: controlFile}
+type nativeMCPOperationTool struct {
+	definition nativeMCPCatalogDefinition
+	executor   *nativePrototypeTool
 }
 
-func NewNativePrototypeTool(endpoint, socket, controlFile string) Tool {
-	return newNativePrototypeTool(endpoint, socket, controlFile)
-}
-
-// NewNativeLocalPrototypeTool permits repository file writes only to a literal
-// loopback MCP endpoint; its connector still supplies the user-scoped token.
-func NewNativeLocalPrototypeTool(endpoint, socket, controlFile string) Tool {
-	t := newNativePrototypeTool(endpoint, socket, controlFile)
-	t.localMode = true
-	u, err := url.Parse(endpoint)
-	t.localWrite = err == nil && u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()
-	return t
-}
-
-func (*nativePrototypeTool) Name() string { return "atomicqms_mcp" }
-
-func (*nativePrototypeTool) Description() string {
-	return "Prototype: omit tool to list operations; provide tool without arguments to inspect its advertised description and input schema; provide tool and structured arguments to call it. Large metadata is returned in chunks: continue with next_offset as a decimal string and metadata_sha256 from the previous page. get_repository_tree requires owner, repo and tree_sha (a branch, tag or commit). create_or_update_file requires owner, repo, message, branch_name and path or files; use path and branch_name, not file_path or branch."
-}
-
-func (*nativePrototypeTool) Parameters() map[string]interface{} {
-	return map[string]interface{}{
-		"type": "object",
-		"properties": map[string]interface{}{
-			"tool":            map[string]interface{}{"type": "string"},
-			"arguments":       map[string]interface{}{"type": "object", "additionalProperties": true},
-			"offset":          map[string]interface{}{"type": "string", "description": "Byte offset for continuing a metadata response; omit for calls"},
-			"metadata_sha256": map[string]interface{}{"type": "string", "description": "Digest from the first page, required for later metadata pages"},
-		},
-		"additionalProperties": false,
+func NewNativePrototypeTools(endpoint, socket, controlFile string, localMode bool) ([]Tool, error) {
+	definitions, err := parseNativeMCPCatalog(nativeMCPCatalog)
+	if err != nil {
+		return nil, err
 	}
+	executor := &nativePrototypeTool{endpoint: endpoint, socket: socket, controlFile: controlFile, localMode: localMode, operations: make(map[string]bool, len(definitions))}
+	if localMode {
+		endpointURL, parseErr := url.Parse(endpoint)
+		executor.localWrite = parseErr == nil && endpointURL.Scheme == "http" && net.ParseIP(endpointURL.Hostname()).IsLoopback()
+	}
+	result := make([]Tool, 0, len(definitions))
+	for _, definition := range definitions {
+		executor.operations[definition.Name] = true
+		result = append(result, &nativeMCPOperationTool{definition: definition, executor: executor})
+	}
+	return result, nil
+}
+func (t *nativeMCPOperationTool) Name() string        { return "atomicqms_" + t.definition.Name }
+func (t *nativeMCPOperationTool) Description() string { return t.definition.Description }
+func (t *nativeMCPOperationTool) Parameters() map[string]interface{} {
+	var schema map[string]interface{}
+	json.Unmarshal(t.definition.InputSchema, &schema)
+	return schema
+}
+func (t *nativeMCPOperationTool) Execute(ctx context.Context, args map[string]interface{}) *ToolResult {
+	return t.executor.Execute(ctx, map[string]interface{}{"tool": t.definition.Name, "arguments": args})
 }
 
 func readNativePrivateFile(path string) (string, error) {
@@ -143,51 +136,24 @@ func nativeMCPRequiresAuth(ctx context.Context, endpoint string) bool {
 }
 
 func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]interface{}) *ToolResult {
-	for key := range args {
-		if key != "tool" && key != "arguments" && key != "offset" && key != "metadata_sha256" {
-			return ErrorResult("unsupported prototype argument")
-		}
-	}
 	name, hasName := args["tool"].(string)
-	if _, present := args["tool"]; present && (!hasName || strings.TrimSpace(name) == "") {
-		return ErrorResult("tool must be a nonempty string")
-	}
 	arguments, hasArgs := args["arguments"].(map[string]interface{})
-	_, argsProvided := args["arguments"]
-	if hasName && argsProvided && (!hasArgs || arguments == nil) {
-		return ErrorResult("arguments must be a JSON object")
+	if len(args) != 2 || !hasName || !hasArgs || arguments == nil {
+		return ErrorResult("native MCP requires a static operation and argument object")
 	}
-	inspect := hasName && !argsProvided
-	offset := 0
-	offsetValue, offsetProvided := args["offset"]
-	if offsetProvided {
-		value, ok := offsetValue.(string)
-		var err error
-		if !ok || value == "" || (hasName && !inspect) {
-			return ErrorResult("offset is only available for metadata")
-		}
-		offset, err = strconv.Atoi(value)
-		if err != nil || offset < 0 || strconv.Itoa(offset) != value {
-			return ErrorResult("invalid metadata offset")
-		}
+	if !t.operations[name] {
+		return ErrorResult("operation not in static catalog; no operation invoked")
 	}
-	expectedHash, hashProvided := args["metadata_sha256"].(string)
-	if _, present := args["metadata_sha256"]; present && (!hashProvided || !offsetProvided || offset == 0 || len(expectedHash) != 64) {
-		return ErrorResult("invalid metadata digest")
-	}
-	if offset > 0 && !hashProvided {
-		return ErrorResult("metadata_sha256 is required for continuation")
-	}
-	if !inspect && name == "get_repository_tree" {
+	if name == "get_repository_tree" {
 		ref, ok := arguments["tree_sha"].(string)
 		if !ok || strings.TrimSpace(ref) == "" {
 			return ErrorResult("get_repository_tree requires tree_sha: provide a branch, tag or commit")
 		}
 	}
-	if !inspect && (name == "project_read" || (name == "create_or_update_file" && !t.localWrite)) {
+	if name == "project_read" || (name == "create_or_update_file" && !t.localWrite) {
 		return ErrorResult("prototype blocks this operation until upload and pagination safeguards are implemented")
 	}
-	if !inspect && name == "create_or_update_file" {
+	if name == "create_or_update_file" {
 		if _, ok := arguments["branch"]; ok {
 			return ErrorResult("create_or_update_file uses branch_name and path (or files), not branch or file_path; no write attempted")
 		}
@@ -237,7 +203,6 @@ func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]inter
 		return ErrorResult("prototype connector credential unavailable")
 	}
 	var output json.RawMessage
-	undiscovered := false
 	client, err := nativeMCPForJob(ctx, t.endpoint, t.socket, control)
 	if err != nil {
 		return ErrorResult("prototype connector credential unavailable")
@@ -245,33 +210,6 @@ func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]inter
 	err = func() error {
 		if err := client.initialize(ctx); err != nil {
 			return err
-		}
-		definitions, err := client.discover(ctx)
-		if err != nil {
-			return err
-		}
-		if !hasName {
-			names := make([]string, 0, len(definitions))
-			for _, definition := range definitions {
-				names = append(names, definition.Name)
-			}
-			output, err = json.Marshal(names)
-			return err
-		}
-		found := false
-		for _, definition := range definitions {
-			if definition.Name == name {
-				found = true
-				if inspect {
-					output = definition.Raw
-					return nil
-				}
-				break
-			}
-		}
-		if !found {
-			undiscovered = true
-			return errors.New("undiscovered tool")
 		}
 		output, err = client.call(ctx, name, arguments)
 		if err != nil {
@@ -285,45 +223,12 @@ func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]inter
 		}
 		return nil
 	}()
-	if undiscovered {
-		return ErrorResult("operation not advertised; no operation invoked; omit tool and arguments to discover available operations, then provide a tool without arguments to inspect its schema")
-	}
 	if err != nil {
 		return ErrorResult("prototype MCP call failed; reconcile remote state before retrying")
-	}
-	if !hasName || inspect {
-		if offsetProvided || len(output) > 4000 {
-			page, err := nativeMCPMetadataPage(output, offset, expectedHash)
-			if err != nil {
-				return ErrorResult("metadata changed or offset or encoding is invalid; restart discovery")
-			}
-			return NewToolResult(string(page))
-		}
 	}
 	// ponytail: fixed 4000-byte ceiling; reuse safe response-file handling when larger results are needed.
 	if len(output) > 4000 {
 		return ErrorResult("prototype MCP result exceeds the safe limit; no partial result returned. Reconcile remote state before retrying; use smaller pages where supported")
 	}
 	return NewToolResult(string(output))
-}
-
-// Metadata pages are bounded and carry a digest so callers can detect changes.
-func nativeMCPMetadataPage(data []byte, offset int, expectedHash string) ([]byte, error) {
-	if !utf8.Valid(data) || offset < 0 || offset >= len(data) || !utf8.RuneStart(data[offset]) {
-		return nil, errors.New("invalid metadata page")
-	}
-	end := min(offset+512, len(data))
-	for end < len(data) && !utf8.RuneStart(data[end]) {
-		end--
-	}
-	sum := sha256.Sum256(data)
-	digest := fmt.Sprintf("%x", sum)
-	if expectedHash != "" && expectedHash != digest {
-		return nil, errors.New("metadata changed")
-	}
-	page := map[string]interface{}{"chunk": string(data[offset:end]), "sha256": digest}
-	if end < len(data) {
-		page["next_offset"] = end
-	}
-	return json.Marshal(page)
 }

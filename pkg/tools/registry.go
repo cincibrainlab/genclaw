@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -71,7 +72,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, args map[string
 
 // IsGiteaMCPLogSensitive includes the legacy name for saved sessions and rejected calls.
 func IsGiteaMCPLogSensitive(name string) bool {
-	return name == "atomicqms_mcp" || name == "gitea_mcp"
+	return strings.HasPrefix(name, "atomicqms_") || name == "gitea_mcp"
 }
 
 // ToolLogArgs excludes Gitea arguments from logs and audit hooks.
