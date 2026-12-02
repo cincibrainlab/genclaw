@@ -27,6 +27,38 @@ configured session points to the intended Fluxer instance or that its gateway
 is authenticated as expected; those remain integration prerequisites. The gate
 does not change normal bot message delivery or verify connector credentials.
 
+## Metadata-only query optimization (issue #85)
+
+**UNSAFE / nonmerge sandbox:** this optimization inherits PR #84's limitations;
+it is not a production security fix or authorization expansion.
+
+Use `{"query":"repository"}` to search freshly advertised operation names or
+descriptions and receive matching **full definitions including input schemas**
+in one metadata response. Matching trims query whitespace and uses a
+case-insensitive literal substring on the name OR description; it does not
+search schema properties, tokenize, rank, or execute anything. Results preserve
+server discovery order, including later discovery pages. Omit both `tool` and
+`arguments`; any presence of either (even null) with `query` is rejected before
+network or connector requests. Non-string and blank queries are rejected.
+No match returns `{"tools":[],"message":"No matching operations; ..."}`;
+try another query or omit it to list names. Searching write-operation metadata
+never calls that operation. All existing DM, endpoint and connector checks
+still apply; no metadata is cached between executions.
+
+Results up to 4,000 bytes return directly. Larger filtered definitions reuse
+the existing 512-byte UTF-8 metadata chunks; continue with the **same query**,
+`offset` as a decimal string, and `metadata_sha256` from the previous page's
+`sha256`. The digest covers the serialized filtered full definitions (and any
+no-match guidance), not the query text. Changed result bytes reject the old
+digest; queries yielding identical result bytes can share a digest. A broad
+query or large schema may still require multiple metadata requests.
+
+The reported benchmark was native: 4 model calls / 37,767 tokens / 10.610s,
+versus tagged release: 2 calls / 18,904 tokens / 6.963s, with 807ms native tool
+work. Returning the schema during search makes the separate inspection turn
+optional. This change has mock-test evidence only; no new live benchmark or
+latency improvement is claimed.
+
 ## Local-only configuration
 
 Configure an existing SciClaw JSON configuration file with the following
@@ -97,7 +129,8 @@ No live connection or message was made by this change. After the owner
 authorizes a test connection and confirms the separate bot and endpoint,
 only a one-to-one DM with the configured user is permitted.
 After that gate, an authenticated personal bot DM can invoke the tool; omit
-`tool` to discover names, provide `tool` without `arguments` to inspect its
+`tool` and `query` to discover names, provide `query` alone for matching full
+definitions, provide `tool` without `arguments` to inspect its
 advertised description and input schema, or provide both to call it. Large
 metadata is returned in UTF-8 chunks with `next_offset` and `sha256`; supply
 the next offset as a decimal string and the original digest as

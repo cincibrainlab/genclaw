@@ -53,7 +53,7 @@ func NewNativeLocalPrototypeTool(endpoint, socket, controlFile string) Tool {
 func (*nativePrototypeTool) Name() string { return "atomicqms_mcp" }
 
 func (*nativePrototypeTool) Description() string {
-	return "Prototype: omit tool to list operations; provide tool without arguments to inspect its advertised description and input schema; provide tool and structured arguments to call it. Large metadata is returned in chunks: continue with next_offset as a decimal string and metadata_sha256 from the previous page. get_repository_tree requires owner, repo and tree_sha (a branch, tag or commit). create_or_update_file requires owner, repo, message, branch_name and path or files; use path and branch_name, not file_path or branch."
+	return "Prototype: provide query alone to find schemas without execution. Use a short subject keyword, not a sentence or guessed operation name: the entire query must occur literally in an operation name or description (case-insensitive). Choose by advertised description and schema, not name alone; omit tool and query to list operations; provide tool without arguments to inspect its advertised description and input schema; provide tool and structured arguments to call it. Large metadata is returned in chunks: continue with next_offset as a decimal string and metadata_sha256 from the previous page. get_repository_tree requires owner, repo and tree_sha (a branch, tag or commit). create_or_update_file requires owner, repo, message, branch_name and path or files; use path and branch_name, not file_path or branch."
 }
 
 func (*nativePrototypeTool) Parameters() map[string]interface{} {
@@ -61,6 +61,7 @@ func (*nativePrototypeTool) Parameters() map[string]interface{} {
 		"type": "object",
 		"properties": map[string]interface{}{
 			"tool":            map[string]interface{}{"type": "string"},
+			"query":           map[string]interface{}{"type": "string", "description": "Literal case-insensitive substring search of names/descriptions. Use a short subject keyword, not a sentence or guessed operation name. Omit tool and arguments; repeat query when continuing metadata pages."},
 			"arguments":       map[string]interface{}{"type": "object", "additionalProperties": true},
 			"offset":          map[string]interface{}{"type": "string", "description": "Byte offset for continuing a metadata response; omit for calls"},
 			"metadata_sha256": map[string]interface{}{"type": "string", "description": "Digest from the first page, required for later metadata pages"},
@@ -144,9 +145,19 @@ func nativeMCPRequiresAuth(ctx context.Context, endpoint string) bool {
 
 func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]interface{}) *ToolResult {
 	for key := range args {
-		if key != "tool" && key != "arguments" && key != "offset" && key != "metadata_sha256" {
+		if key != "tool" && key != "arguments" && key != "query" && key != "offset" && key != "metadata_sha256" {
 			return ErrorResult("unsupported prototype argument")
 		}
+	}
+	queryValue, queryProvided := args["query"]
+	query, validQuery := queryValue.(string)
+	if queryProvided {
+		_, toolProvided := args["tool"]
+		_, argumentsProvided := args["arguments"]
+		if !validQuery || strings.TrimSpace(query) == "" || toolProvided || argumentsProvided {
+			return ErrorResult("query must be a nonempty string and must omit tool and arguments")
+		}
+		query = strings.ToLower(strings.TrimSpace(query))
 	}
 	name, hasName := args["tool"].(string)
 	if _, present := args["tool"]; present && (!hasName || strings.TrimSpace(name) == "") {
@@ -248,6 +259,26 @@ func (t *nativePrototypeTool) Execute(ctx context.Context, args map[string]inter
 		}
 		definitions, err := client.discover(ctx)
 		if err != nil {
+			return err
+		}
+		if queryProvided {
+			matches := make([]json.RawMessage, 0)
+			for _, definition := range definitions {
+				var metadata struct {
+					Description string `json:"description"`
+				}
+				if err := json.Unmarshal(definition.Raw, &metadata); err != nil {
+					return err
+				}
+				if strings.Contains(strings.ToLower(definition.Name), query) || strings.Contains(strings.ToLower(metadata.Description), query) {
+					matches = append(matches, definition.Raw)
+				}
+			}
+			result := map[string]interface{}{"tools": matches}
+			if len(matches) == 0 {
+				result["message"] = "No matching operations; try a different query or omit query to list available names. No operation invoked."
+			}
+			output, err = json.Marshal(result)
 			return err
 		}
 		if !hasName {
