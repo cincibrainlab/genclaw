@@ -138,7 +138,7 @@ func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) 
 			if target == prior.target {
 				equal, err := dockerSameSource(source, prior.source)
 				if err != nil {
-					return err
+					return fmt.Errorf("cannot compare container path %s sources; choose separate accessible workspace or root paths: %w", target, err)
 				}
 				if equal {
 					return nil
@@ -154,7 +154,7 @@ func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) 
 				relative := strings.TrimPrefix(child.target, prefix)
 				equal, err := dockerSameSource(filepath.Join(parent.source, filepath.FromSlash(relative)), child.source)
 				if err != nil {
-					return err
+					return fmt.Errorf("cannot compare overlapping container paths %s and %s; choose separate accessible workspace or root paths: %w", parent.target, child.target, err)
 				}
 				if !equal {
 					return fmt.Errorf("container paths %s and %s overlap with incompatible sources %s and %s; choose separate workspace or root paths", parent.target, child.target, parent.source, child.source)
