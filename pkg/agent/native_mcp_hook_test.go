@@ -20,12 +20,12 @@ func (*sensitiveHookProvider) Chat(_ context.Context, messages []providers.Messa
 			return &providers.LLMResponse{Content: "done"}, nil
 		}
 	}
-	return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{ID: "call", Name: "atomicqms_mcp", Arguments: map[string]interface{}{"tool": "private"}}}}, nil
+	return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{ID: "call", Name: "atomicqms_repo_read", Arguments: map[string]interface{}{"tool": "private"}}}}, nil
 }
 
 type sensitiveHookTool struct{ failed bool }
 
-func (*sensitiveHookTool) Name() string        { return "atomicqms_mcp" }
+func (*sensitiveHookTool) Name() string        { return "atomicqms_repo_read" }
 func (*sensitiveHookTool) Description() string { return "test" }
 func (*sensitiveHookTool) Parameters() map[string]interface{} {
 	return map[string]interface{}{"type": "object"}

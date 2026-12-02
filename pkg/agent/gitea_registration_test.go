@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -60,20 +62,20 @@ func TestNativeMCPOptInNeverFallsBackToCLI(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Tools.NativeMCP.Enabled = true
 	registry := createToolRegistry(t.TempDir(), true, cfg, bus.NewMessageBus(), ToolProfileDefault)
-	result := registry.Execute(context.Background(), "atomicqms_mcp", map[string]interface{}{"tool": "get_me", "arguments": map[string]interface{}{}})
+	result := registry.Execute(context.Background(), "atomicqms_get_me", map[string]interface{}{})
 	if !result.IsError {
 		t.Fatal("native tool accepted missing identity and credentials")
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("native mode invoked the legacy CLI")
 	}
-	tool, ok := registry.Get("atomicqms_mcp")
-	if !ok {
-		t.Fatal("native tool not registered")
+	if _, ok := registry.Get("atomicqms_mcp"); ok {
+		t.Fatal("obsolete wrapper registered")
 	}
-	properties := tool.Parameters()["properties"].(map[string]interface{})
-	if _, fixed := properties["tool"].(map[string]interface{})["enum"]; fixed {
-		t.Fatal("native mode registered the legacy fixed inventory")
+	if runtime.GOOS != "windows" {
+		if _, ok := registry.Get("atomicqms_get_me"); !ok {
+			t.Fatal("direct tool missing")
+		}
 	}
 }
 
@@ -82,7 +84,7 @@ func TestLocalDMOnlyRegistryDoesNotExposeShellOrLegacyTools(t *testing.T) {
 	cfg.Channels.Discord.LocalDMOnly = true
 	cfg.Tools.NativeMCP.Enabled = true
 	registry := createToolRegistry(t.TempDir(), true, cfg, bus.NewMessageBus(), ToolProfileDefault)
-	if _, ok := registry.Get("atomicqms_mcp"); !ok {
+	if _, ok := registry.Get("atomicqms_get_me"); !ok && runtime.GOOS != "windows" {
 		t.Fatal("native MCP tool missing")
 	}
 	for _, name := range []string{"exec", "read_file", "web_fetch", "message"} {
@@ -91,7 +93,7 @@ func TestLocalDMOnlyRegistryDoesNotExposeShellOrLegacyTools(t *testing.T) {
 		}
 	}
 	side := createToolRegistry(t.TempDir(), true, cfg, bus.NewMessageBus(), ToolProfileSideLane)
-	if _, ok := side.Get("atomicqms_mcp"); ok {
+	if _, ok := side.Get("atomicqms_get_me"); ok {
 		t.Fatal("side lane exposed mixed MCP operations")
 	}
 	cfg.Agents.Defaults.Workspace = t.TempDir()
@@ -101,6 +103,41 @@ func TestLocalDMOnlyRegistryDoesNotExposeShellOrLegacyTools(t *testing.T) {
 	for _, name := range []string{"exec", "spawn", "subagent", "identity_probe"} {
 		if _, ok := loop.tools.Get(name); ok {
 			t.Fatalf("local DM-only loop exposed %s", name)
+		}
+	}
+}
+
+func TestNativeStaticRegistryFullCatalogAndSideLane(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("native unavailable")
+	}
+	for _, local := range []bool{false, true} {
+		cfg := config.DefaultConfig()
+		cfg.Tools.NativeMCP.Enabled = true
+		cfg.Channels.Discord.LocalDMOnly = local
+		registry := createToolRegistry(t.TempDir(), true, cfg, bus.NewMessageBus(), ToolProfileDefault)
+		count := 0
+		for _, name := range registry.List() {
+			if strings.HasPrefix(name, "atomicqms_") {
+				count++
+			}
+		}
+		if count != 48 {
+			t.Fatalf("registered %d native tools", count)
+		}
+		for _, name := range []string{"atomicqms_repo_read", "atomicqms_create_or_update_file", "atomicqms_wiki_write"} {
+			if _, ok := registry.Get(name); !ok {
+				t.Fatalf("missing %s", name)
+			}
+		}
+		if _, ok := registry.Get("atomicqms_mcp"); ok {
+			t.Fatal("wrapper remains")
+		}
+		side := createToolRegistry(t.TempDir(), true, cfg, bus.NewMessageBus(), ToolProfileSideLane)
+		for _, name := range []string{"atomicqms_repo_read", "atomicqms_create_or_update_file"} {
+			if _, ok := side.Get(name); ok {
+				t.Fatal("side lane exposed native tool")
+			}
 		}
 	}
 }

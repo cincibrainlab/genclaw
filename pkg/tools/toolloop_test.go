@@ -227,9 +227,9 @@ func TestGiteaArgumentsRedactedFromToolLoopAndRegistryLogs(t *testing.T) {
 	}
 	defer logger.DisableFileLogging()
 	const secret = "gitea-argument-canary"
-	provider := &toolLoopEchoProvider{toolCall: &providers.ToolCall{ID: "1", Name: "atomicqms_mcp", Arguments: map[string]interface{}{"tool": "issue_read", "arguments": map[string]interface{}{"body": secret}}}}
+	provider := &toolLoopEchoProvider{toolCall: &providers.ToolCall{ID: "1", Name: "atomicqms_repo_read", Arguments: map[string]interface{}{"tool": "issue_read", "arguments": map[string]interface{}{"body": secret}}}}
 	registry := NewToolRegistry()
-	registry.Register(&fixedToolResultTool{name: "atomicqms_mcp", result: NewToolResult("ok")})
+	registry.Register(&fixedToolResultTool{name: "atomicqms_repo_read", result: NewToolResult("ok")})
 	if _, err := RunToolLoop(context.Background(), ToolLoopConfig{Provider: provider, Model: "test", Tools: registry}, []providers.Message{{Role: "user", Content: "test"}}, "cli", "direct"); err != nil {
 		t.Fatal(err)
 	}
@@ -256,8 +256,8 @@ func TestGiteaErrorDetailsRedactedFromRegistryLogs(t *testing.T) {
 	defer logger.DisableFileLogging()
 	const secret = "echoed-argument-canary"
 	registry := NewToolRegistry()
-	registry.Register(&fixedToolResultTool{name: "atomicqms_mcp", result: ErrorResult("server echoed " + secret)})
-	result := registry.Execute(context.Background(), "atomicqms_mcp", map[string]interface{}{"arguments": map[string]interface{}{"body": secret}})
+	registry.Register(&fixedToolResultTool{name: "atomicqms_repo_read", result: ErrorResult("server echoed " + secret)})
+	result := registry.Execute(context.Background(), "atomicqms_repo_read", map[string]interface{}{"arguments": map[string]interface{}{"body": secret}})
 	if !result.IsError || !strings.Contains(result.ForLLM, secret) {
 		t.Fatal("tool result must remain available to caller")
 	}
@@ -282,7 +282,7 @@ func TestRejectedLegacyGiteaCallRedactsArguments(t *testing.T) {
 	const secret = "rejected-legacy-secret"
 	registry := NewToolRegistry()
 	registry.Register(&GiteaMCPTool{})
-	result := registry.Execute(context.Background(), "gitea_mcp", map[string]interface{}{"body": secret})
+	result := registry.Execute(context.Background(), "atomicqms_rejected_unknown", map[string]interface{}{"body": secret})
 	if !result.IsError || !strings.Contains(result.ForLLM, "not found") {
 		t.Fatalf("legacy tool should not be registered: %+v", result)
 	}

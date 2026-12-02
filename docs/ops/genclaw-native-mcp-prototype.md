@@ -8,7 +8,7 @@ configuration or credentials are missing. Do not deploy this as a per-user or
 DM-only production solution; do not use a shared administrator credential.
 
 The prototype accepts an endpoint and an HTTP client from its caller, performs
-MCP initialization, paginated tool discovery, and structured tool calls. An
+MCP initialization and structured tool calls through an embedded static catalog. A
 per-execution bridge can request a credential from the experimental connector and
 send it to an MCP server when explicitly enabled.
 No endpoint or credential defaults are defined. Do not reuse its session across
@@ -26,6 +26,54 @@ and synthetic jobs have none and fail closed. It does not establish that the
 configured session points to the intended Fluxer instance or that its gateway
 is authenticated as expected; those remain integration prerequisites. The gate
 does not change normal bot message delivery or verify connector credentials.
+
+## Static catalog snapshot (2026-12-02)
+
+**UNSAFE / nonmerge sandbox:** inherited PR #84 limitations remain. This is not
+a production security fix, permission change or deployment recommendation.
+
+The version-1 embedded `pkg/tools/native_mcp_catalog.json` preserves the full
+48 definitions captured in one page from the running
+`http://127.0.0.1:13102/mcp` between `2026-12-02T17:48:40.993Z` and
+`2026-12-02T17:48:41.148Z`. Server identity reported `Gitea MCP Server` / `dev`,
+protocol `2025-03-26`. Capture tools SHA-256 (compact JSON array, original key
+order): `dbdce37f3fe3a0162a54671ba30cd78386b20ebbda7cf86b084b21835669788b`.
+Observed binary SHA-256:
+`61205f658c6fb3800d4a268b020e275ffa771b6011c3e584312815a8f8b55a43`.
+No source revision or source/binary equivalence is established. Server selection
+flags and token scope remain unverified; metadata advertises writes despite the
+requested existing read-only grant. Inventory is **not** an authorization grant.
+The captured `create_or_update_file` schema has no `encoding` field; none was
+added. No credentials or runtime logs are embedded.
+
+Each adapter is named `atomicqms_` plus its exact remote name. Its Parameters
+map is independently decoded, preserving all captured nested schema fields.
+There is no general client JSON Schema validator: the existing operation guards
+remain, and the server validates runtime operation arguments. Catalog loading
+rejects malformed, empty, unsupported or duplicate definitions atomically;
+on failure native tools are disabled with a sanitized diagnostic, never partial
+registration or CLI fallback. Non-Unix systems disable native tools. Side lanes
+still exclude all native operations, even those with read-only annotations.
+
+Static definitions are ingested at registry construction, without dynamic
+inventory discovery, caching or refresh. Catalog drift can produce unknown-tool
+or schema errors; execution does not guess names, retry, rediscover, or silently
+fall back. Reconcile remote state before retrying potentially mutating requests.
+No server pin establishes current inventory, so full preflight drift detection
+is not provided. A catalog update requires another reviewed authoritative
+capture and rebuild.
+
+Full schemas are included in model tool definitions and may incur recurring
+input-token billing on every model call. Jefferson's subsequent benchmark ran
+one parent/static pair; both final answers failed, then the attempt stopped.
+Static directly read verified repository JSON on its first action, but no
+speed, token, cost or statistical success claim follows. Static schema bytes
+were 56,213 versus 19,542 parent; first prompt tokens were 15,214 versus 9,010.
+Failed-request usage is unknown. Live tools/list was not instrumented; regression
+tests establish zero discovery. See
+`docs/ops/native-mcp-static-catalog-performance-2026-12-02.md` for the failed-pair
+measurements, fingerprints and limits. Feature goal implemented; performance
+unproven; UNSAFE/nonmerge remains.
 
 ## Local-only configuration
 
@@ -96,15 +144,17 @@ origin and use HTTPS/WSS, except literal loopback HTTP/WS for mock tests.
 No live connection or message was made by this change. After the owner
 authorizes a test connection and confirms the separate bot and endpoint,
 only a one-to-one DM with the configured user is permitted.
-After that gate, an authenticated personal bot DM can invoke the tool; omit
-`tool` to discover names, provide `tool` without `arguments` to inspect its
-advertised description and input schema, or provide both to call it. Large
-metadata is returned in UTF-8 chunks with `next_offset` and `sha256`; supply
-the next offset as a decimal string and the original digest as
-`metadata_sha256` to continue. Changed metadata fails closed. Operation results
-over 4,000 bytes are rejected rather than truncated.
+After that gate, an authenticated personal bot DM can invoke a direct operation
+such as `atomicqms_get_repository_tree` with `owner`, `repo` and `tree_sha`
+arguments directly (no wrapper `tool`/`arguments` envelope). Native registry
+construction advertises all 48 captured operation names, descriptions and full
+input schemas; it performs no network or credential requests. Each execution
+initializes MCP and calls the exact static operation without `tools/list`.
+The old native discovery/inspection/search/metadata-paging wrapper is retired.
+The legacy non-native CLI tool remains unchanged. Operation results over
+4,000 bytes are rejected rather than truncated.
 `project_read` and local file uploads are blocked; inline file writes are
-enabled in local mode. Other advertised operations are not allowlisted. Unknown tools,
+enabled in local mode. Other captured operations remain available subject to server authorization. Unknown tools,
 missing identity, non-DMs, unavailable keys, and connector errors fail closed.
 Responses larger than 4,000 bytes are rejected without returning partial data;
 future work must integrate safe response-file handling for larger results.
@@ -156,13 +206,14 @@ future work must integrate safe response-file handling for larger results.
   encoding or transforming a credential or echoing a token learned during an
   earlier session. Endpoint identity, token handling,
   and complete response/log redaction remain unverified.
-- The prototype tool discovers operations and rejects undiscovered calls.
-  It blocks `project_read` and local uploads; local inline writes and other
-  advertised operations remain available. Server operators control inventory.
+- The prototype uses an embedded static catalog and rejects operations outside
+  it before network access. It blocks `project_read` and local uploads; local
+  inline writes and other captured operations remain available. Captured metadata
+  is not permission to execute, nor proof of current server inventory.
 - Preserve project-list pagination and incomplete-result protection, bounded
   timeouts/cancellation, safe local uploads, log redaction, and conservative
   reconciliation guidance for all potentially mutating operations. Agent
-  after-tool and tool-error hooks redact `atomicqms_mcp` results, but broader
+  after-tool and tool-error hooks redact all `atomicqms_` results (and legacy aliases), but broader
   hook and session exposure still needs review; write confirmation remains an
   unresolved separate concern. The prototype does not implement these gates.
 - Confirm MCP protocol version and transport with the actual connector. The

@@ -2136,7 +2136,7 @@ func TestProviderTransportFailureHookIdentity(t *testing.T) {
 }
 
 func TestGiteaNamesRedactedFromSavedMessages(t *testing.T) {
-	for _, name := range []string{"gitea_mcp", "atomicqms_mcp"} {
+	for _, name := range []string{"gitea_mcp", "atomicqms_mcp", "atomicqms_repo_read", "atomicqms_rejected_unknown"} {
 		t.Run(name, func(t *testing.T) {
 			const secret = "saved-message-secret"
 			messages := []providers.Message{

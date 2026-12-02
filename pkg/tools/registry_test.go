@@ -54,3 +54,14 @@ func TestFilteredClonesChannelHistoryToolContext(t *testing.T) {
 		t.Fatalf("expected filtered registry to retain btw-room context, got: %s", filteredResult.ForLLM)
 	}
 }
+
+func TestNativeDirectNamesSensitive(t *testing.T) {
+	for _, name := range []string{"atomicqms_get_me", "atomicqms_rejected_unknown", "atomicqms_mcp", "gitea_mcp"} {
+		if !IsGiteaMCPLogSensitive(name) || ToolLogArgs(name, map[string]interface{}{"secret": "canary"})["arguments"] != "[REDACTED]" {
+			t.Fatalf("unredacted %s", name)
+		}
+	}
+	if IsGiteaMCPLogSensitive("other") {
+		t.Fatal("unrelated tool redacted")
+	}
+}

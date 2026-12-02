@@ -4,7 +4,6 @@ package tools
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,9 +21,9 @@ import (
 )
 
 func TestNativeTreeMissingRefExplainsRequiredArgument(t *testing.T) {
-	tool := NewNativeLocalPrototypeTool("http://127.0.0.1:13102/mcp", "/unused", "/unused")
+	tool := newNativeLocalPrototypeTool("http://127.0.0.1:13102/mcp", "/unused", "/unused")
 	for _, ref := range []interface{}{nil, "", "  ", 42} {
-		args := map[string]interface{}{"owner": "example", "repo": "demo"}
+		args := map[string]interface{}{"owner": "get_me", "repo": "demo"}
 		if ref != nil {
 			args["tree_sha"] = ref
 		}
@@ -36,7 +34,7 @@ func TestNativeTreeMissingRefExplainsRequiredArgument(t *testing.T) {
 	}
 }
 
-func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing.T) {
+func TestNativeMCPStaticCallWithoutDiscovery(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "genclaw-tool-")
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +55,8 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 		t.Fatal(err)
 	}
 	var admissions atomic.Int32
+	var revoked atomic.Bool
+	var allowSecondUser atomic.Bool
 	connector := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/access-token":
@@ -65,30 +65,47 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 				FluxUser   string `json:"flux_user"`
 				PersonalDM bool   `json:"personal_dm"`
 			}
-			if r.Header.Get("Authorization") != "Bearer "+control || json.NewDecoder(r.Body).Decode(&body) != nil || body.FluxUser != "user" || !body.PersonalDM {
+			if r.Header.Get("Authorization") != "Bearer "+control || json.NewDecoder(r.Body).Decode(&body) != nil || (body.FluxUser != "user" && !(allowSecondUser.Load() && body.FluxUser == "second")) || !body.PersonalDM {
 				t.Error("wrong authenticated sender")
 			}
-			fmt.Fprintf(w, `{"access_token":"mock-token","expires_at":%d}`, time.Now().Add(time.Hour).Unix())
+			if body.FluxUser == "user" && revoked.Load() {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			token := "mock-token"
+			if body.FluxUser == "second" {
+				token = "second-token"
+			}
+			fmt.Fprintf(w, `{"access_token":%q,"expires_at":%d}`, token, time.Now().Add(time.Hour).Unix())
 		default:
 			t.Error("unexpected connector request")
 		}
 	})}
 	go connector.Serve(l)
 	defer connector.Close()
+	var requests atomic.Int32
 	var calls atomic.Int32
 	var oversized atomic.Bool
-	var largeMode atomic.Int32
+	var remoteUnknown atomic.Bool
+	var verifyDirect atomic.Bool
+	var verifyFlat atomic.Bool
+	var expectSecond atomic.Bool
 	mcp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		if r.Header.Get("Authorization") == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if r.Header.Get("Authorization") != "Bearer mock-token" {
+		if r.Header.Get("Authorization") != "Bearer mock-token" && !(allowSecondUser.Load() && r.Header.Get("Authorization") == "Bearer second-token") {
 			t.Error("missing user token")
 		}
 		var req struct {
 			ID     int    `json:"id"`
 			Method string `json:"method"`
+			Params struct {
+				Name      string                 `json:"name"`
+				Arguments map[string]interface{} `json:"arguments"`
+			} `json:"params"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Error(err)
@@ -100,21 +117,30 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 		case "notifications/initialized":
 			w.WriteHeader(http.StatusAccepted)
 		case "tools/list":
-			if largeMode.Load() == 1 {
-				json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": req.ID, "result": map[string]interface{}{"tools": []interface{}{map[string]interface{}{"name": "large", "description": strings.Repeat("界", 2000), "inputSchema": map[string]interface{}{"type": "object"}}}}})
-				return
-			}
-			if largeMode.Load() == 2 {
-				tools := make([]interface{}, 500)
-				for i := range tools {
-					tools[i] = map[string]interface{}{"name": fmt.Sprintf("operation_%04d", i)}
-				}
-				json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": req.ID, "result": map[string]interface{}{"tools": tools}})
-				return
-			}
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"example","description":"Read example","inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}},{"name":"project_read","description":"project schema","inputSchema":{"type":"object"}},{"name":"create_or_update_file"},{"name":"get_repository_tree"},{"name":"delete_file"}]}}`, req.ID)
+			t.Error("static call attempted runtime discovery")
+			http.Error(w, "discovery forbidden", 500)
 		case "tools/call":
 			calls.Add(1)
+			if verifyDirect.Load() && (req.Params.Name != "get_me" || req.Params.Arguments["canary"] != "forwarded" || len(req.Params.Arguments) != 1) {
+				t.Error("direct arguments changed")
+			}
+			if verifyFlat.Load() {
+				nested, ok := req.Params.Arguments["arguments"].(map[string]interface{})
+				if req.Params.Name != "get_me" || req.Params.Arguments["tool"] != "delete_file" || req.Params.Arguments["sender"] != "second" || !ok || nested["canary"] != "nested" || len(req.Params.Arguments) != 3 {
+					t.Error("flat arguments replaced bound operation or were rewritten")
+				}
+				expectedToken := "Bearer mock-token"
+				if expectSecond.Load() {
+					expectedToken = "Bearer second-token"
+				}
+				if r.Header.Get("Authorization") != expectedToken {
+					t.Error("shared adapter reused another user's credentials")
+				}
+			}
+			if remoteUnknown.Load() {
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"error":{"code":-32602,"message":"Unknown tool"}}`, req.ID)
+				return
+			}
 			if oversized.Load() {
 				json.NewEncoder(w).Encode(map[string]interface{}{"jsonrpc": "2.0", "id": req.ID, "result": map[string]interface{}{"content": []interface{}{map[string]interface{}{"type": "text", "text": strings.Repeat("x", 5000)}}}})
 				return
@@ -130,17 +156,83 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	}
 	tool := newNativePrototypeTool(mcp.URL, socket, keyPath)
 	ctx := prototypeDM(nil, &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "user"}}})
-	if result := tool.Execute(context.Background(), map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError {
+	if result := tool.Execute(context.Background(), map[string]interface{}{"tool": "get_me", "arguments": map[string]interface{}{}}); !result.IsError {
 		t.Fatal("missing identity allowed")
 	}
+	beforeStartupRequests, beforeStartupAdmissions := requests.Load(), admissions.Load()
+	directTools, err := NewNativePrototypeTools(mcp.URL, socket, keyPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() != beforeStartupRequests || admissions.Load() != beforeStartupAdmissions {
+		t.Fatal("catalog startup performed network or credential request")
+	}
+	var direct Tool
+	for _, candidate := range directTools {
+		if candidate.Name() == "atomicqms_get_me" {
+			direct = candidate
+		}
+	}
+	if direct == nil {
+		t.Fatal("direct adapter missing")
+	}
+	verifyDirect.Store(true)
+	if result := direct.Execute(ctx, map[string]interface{}{"canary": "forwarded"}); result.IsError {
+		t.Fatalf("direct call failed: %s", result.ForLLM)
+	}
+	beforeDrift := calls.Load()
+	remoteUnknown.Store(true)
+	if result := direct.Execute(ctx, map[string]interface{}{"canary": "forwarded"}); !result.IsError || calls.Load() != beforeDrift+1 {
+		t.Fatal("unknown server tool retried or accepted")
+	}
+	remoteUnknown.Store(false)
+	verifyDirect.Store(false)
+	t.Run("flat routing and shared adapter user revocation", func(t *testing.T) {
+		allowSecondUser.Store(true)
+		verifyFlat.Store(true)
+		defer allowSecondUser.Store(false)
+		defer verifyFlat.Store(false)
+		defer revoked.Store(false)
+		flat := map[string]interface{}{"tool": "delete_file", "arguments": map[string]interface{}{"canary": "nested"}, "sender": "second"}
+		second := prototypeDM(nil, &discordgo.Channel{ID: "dm", Type: discordgo.ChannelTypeDM, Recipients: []*discordgo.User{{ID: "second"}}})
+		provenance, ok := NativeMCPProvenanceFromContext(second)
+		if !ok {
+			t.Fatal("missing test provenance")
+		}
+		copyProvenance := *provenance
+		copyProvenance.SenderID = "second"
+		second = WithNativeMCPProvenance(WithSenderIdentity(second, "discord", "second"), &copyProvenance, "discord", "second", "dm")
+		for _, step := range []struct {
+			ctx                        context.Context
+			second, revoked, wantError bool
+		}{
+			{ctx, false, false, false}, {second, true, false, false}, {ctx, false, true, true}, {second, true, true, false},
+		} {
+			expectSecond.Store(step.second)
+			revoked.Store(step.revoked)
+			beforeCalls := calls.Load()
+			result := direct.Execute(step.ctx, flat)
+			if result.IsError != step.wantError {
+				t.Fatalf("second=%t revoked=%t: %s", step.second, step.revoked, result.ForLLM)
+			}
+			expectedCalls := beforeCalls + 1
+			if step.wantError {
+				expectedCalls = beforeCalls
+			}
+			if calls.Load() != expectedCalls {
+				t.Fatal("revoked user reached operation or valid user failed to call")
+			}
+		}
+	})
+	calls.Store(0)
 	beforeUnknown := calls.Load()
-	if result := tool.Execute(ctx, map[string]interface{}{"tool": "get_file", "arguments": map[string]interface{}{"owner": "example", "repo": "demo", "path": "test.txt", "ref": "main"}}); !result.IsError || !strings.Contains(result.ForLLM, "not advertised") || !strings.Contains(result.ForLLM, "omit") {
-		t.Fatalf("undiscovered tool did not explain how to discover valid operations: %s", result.ForLLM)
+	if result := tool.Execute(ctx, map[string]interface{}{"tool": "unknown_operation", "arguments": map[string]interface{}{"owner": "get_me", "repo": "demo", "path": "test.txt", "ref": "main"}}); !result.IsError || !strings.Contains(result.ForLLM, "not in static catalog") {
+		t.Fatalf("unknown operation was not denied: %s", result.ForLLM)
 	}
 	if calls.Load() != beforeUnknown {
 		t.Fatal("undiscovered operation reached MCP")
 	}
-	if result := tool.Execute(ctx, map[string]interface{}{"tool": "example", "sender": "other", "arguments": map[string]interface{}{}}); !result.IsError {
+	if result := tool.Execute(ctx, map[string]interface{}{"tool": "get_me", "sender": "other", "arguments": map[string]interface{}{}}); !result.IsError {
 		t.Fatal("model-selected sender allowed")
 	}
 	if result := tool.Execute(ctx, map[string]interface{}{"tool": "project_read", "arguments": map[string]interface{}{}}); !result.IsError {
@@ -149,30 +241,23 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	if result := tool.Execute(ctx, map[string]interface{}{"tool": "create_or_update_file", "arguments": map[string]interface{}{}}); !result.IsError {
 		t.Fatal("non-local file writes allowed")
 	}
-	local := NewNativeLocalPrototypeTool(mcp.URL, socket, keyPath)
-	inspection := local.Execute(ctx, map[string]interface{}{"tool": "example"})
-	if inspection.IsError || !strings.Contains(inspection.ForLLM, "Read example") || !strings.Contains(inspection.ForLLM, `"inputSchema"`) || !strings.Contains(inspection.ForLLM, `"query"`) || calls.Load() != 0 {
-		t.Fatal("advertised tool schema could not be inspected without invoking it")
-	}
-	if inspection := local.Execute(ctx, map[string]interface{}{"tool": "project_read"}); inspection.IsError || !strings.Contains(inspection.ForLLM, "project schema") || calls.Load() != 0 {
-		t.Fatal("blocked operation metadata could not be inspected without invoking it")
-	}
-	if result := local.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": nil}); !result.IsError {
-		t.Fatal("explicit invalid arguments were interpreted as inspection")
+	local := newNativeLocalPrototypeTool(mcp.URL, socket, keyPath)
+	if result := local.Execute(ctx, map[string]interface{}{"tool": "get_me", "arguments": nil}); !result.IsError {
+		t.Fatal("invalid arguments accepted")
 	}
 	impostor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer impostor.Close()
 	beforeTrust := admissions.Load()
-	untrusted := NewNativeLocalPrototypeTool(impostor.URL, socket, keyPath)
-	if result := untrusted.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError || admissions.Load() != beforeTrust {
+	untrusted := newNativeLocalPrototypeTool(impostor.URL, socket, keyPath)
+	if result := untrusted.Execute(ctx, map[string]interface{}{"tool": "get_me", "arguments": map[string]interface{}{}}); !result.IsError || admissions.Load() != beforeTrust {
 		t.Fatal("untrusted 401 endpoint was allowed to obtain a connector job")
 	}
 	if err := os.Chmod(keyPath+".mcp-endpoint", 0644); err != nil {
 		t.Fatal(err)
 	}
-	if result := local.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError || admissions.Load() != beforeTrust {
+	if result := local.Execute(ctx, map[string]interface{}{"tool": "get_me", "arguments": map[string]interface{}{}}); !result.IsError || admissions.Load() != beforeTrust {
 		t.Fatal("non-private endpoint policy was accepted")
 	}
 	if err := os.Chmod(keyPath+".mcp-endpoint", 0600); err != nil {
@@ -181,13 +266,13 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	if err := os.Rename(keyPath+".mcp-endpoint", keyPath+".mcp-endpoint.saved"); err != nil {
 		t.Fatal(err)
 	}
-	if result := local.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError || admissions.Load() != beforeTrust {
+	if result := local.Execute(ctx, map[string]interface{}{"tool": "get_me", "arguments": map[string]interface{}{}}); !result.IsError || admissions.Load() != beforeTrust {
 		t.Fatal("missing endpoint policy was accepted")
 	}
 	if err := os.Symlink(keyPath+".mcp-endpoint.saved", keyPath+".mcp-endpoint"); err != nil {
 		t.Fatal(err)
 	}
-	if result := local.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError || admissions.Load() != beforeTrust {
+	if result := local.Execute(ctx, map[string]interface{}{"tool": "get_me", "arguments": map[string]interface{}{}}); !result.IsError || admissions.Load() != beforeTrust {
 		t.Fatal("symlinked endpoint policy was accepted")
 	}
 	if err := os.Remove(keyPath + ".mcp-endpoint"); err != nil {
@@ -201,20 +286,20 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	}
 	calls.Store(0)
 	beforeInvalid := admissions.Load()
-	if result := local.Execute(ctx, map[string]interface{}{"tool": "create_or_update_file", "arguments": map[string]interface{}{"owner": "example", "repo": "demo", "branch": "main", "file_path": "test.txt", "content": "disposable", "message": "test"}}); !result.IsError || !strings.Contains(result.ForLLM, "branch_name") || !strings.Contains(result.ForLLM, "path") {
+	if result := local.Execute(ctx, map[string]interface{}{"tool": "create_or_update_file", "arguments": map[string]interface{}{"owner": "get_me", "repo": "demo", "branch": "main", "file_path": "test.txt", "content": "disposable", "message": "test"}}); !result.IsError || !strings.Contains(result.ForLLM, "branch_name") || !strings.Contains(result.ForLLM, "path") {
 		t.Fatal("unsupported file-write arguments did not receive a safe schema error")
 	}
 	if admissions.Load() != beforeInvalid || calls.Load() != 0 {
 		t.Fatal("invalid write reached connector or mock MCP")
 	}
-	if result := local.Execute(ctx, map[string]interface{}{"tool": "create_or_update_file", "arguments": map[string]interface{}{"owner": "example", "repo": "demo", "branch_name": "main", "path": "test.txt", "content": "disposable", "message": "test"}}); result.IsError {
+	if result := local.Execute(ctx, map[string]interface{}{"tool": "create_or_update_file", "arguments": map[string]interface{}{"owner": "get_me", "repo": "demo", "branch_name": "main", "path": "test.txt", "content": "disposable", "message": "test"}}); result.IsError {
 		t.Fatalf("local inline write was rejected: %s", result.ForLLM)
 	}
 	if calls.Load() != 1 {
 		t.Fatal("local write did not reach mock MCP")
 	}
 	calls.Store(0)
-	if result := local.Execute(ctx, map[string]interface{}{"tool": "get_repository_tree", "arguments": map[string]interface{}{"owner": "example", "repo": "demo", "tree_sha": "main"}}); result.IsError {
+	if result := local.Execute(ctx, map[string]interface{}{"tool": "get_repository_tree", "arguments": map[string]interface{}{"owner": "get_me", "repo": "demo", "tree_sha": "main"}}); result.IsError {
 		t.Fatalf("valid tree reference rejected: %s", result.ForLLM)
 	}
 	if calls.Load() != 1 {
@@ -222,8 +307,8 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	}
 	calls.Store(0)
 	for _, arguments := range []map[string]interface{}{
-		{"owner": "example", "repo": "demo", "message": "test", "branch_name": "main", "path": "test.txt", "content": "text", "local_path": "file"},
-		{"owner": "example", "repo": "demo", "message": "test", "branch_name": "main", "files": []interface{}{map[string]interface{}{"path": "test.txt", "content": "text", "local_path": "file"}}},
+		{"owner": "get_me", "repo": "demo", "message": "test", "branch_name": "main", "path": "test.txt", "content": "text", "local_path": "file"},
+		{"owner": "get_me", "repo": "demo", "message": "test", "branch_name": "main", "files": []interface{}{map[string]interface{}{"path": "test.txt", "content": "text", "local_path": "file"}}},
 	} {
 		beforeUpload := admissions.Load()
 		if result := local.Execute(ctx, map[string]interface{}{"tool": "create_or_update_file", "arguments": arguments}); !result.IsError || !strings.Contains(result.ForLLM, "local file uploads") {
@@ -236,25 +321,25 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	if calls.Load() != 0 {
 		t.Fatal("local file upload reached MCP")
 	}
-	remote := NewNativeLocalPrototypeTool("https://example.com/mcp", socket, keyPath)
+	remote := newNativeLocalPrototypeTool("https://example.com/mcp", socket, keyPath)
 	if result := remote.Execute(ctx, map[string]interface{}{"tool": "create_or_update_file", "arguments": map[string]interface{}{}}); !result.IsError || !strings.Contains(result.ForLLM, "blocks") {
 		t.Fatal("remote file write enabled by local prototype")
 	}
-	if result := tool.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{"text": "hello"}}); result.IsError {
+	if result := tool.Execute(ctx, map[string]interface{}{"tool": "get_me", "arguments": map[string]interface{}{"text": "hello"}}); result.IsError {
 		t.Fatalf("call failed: %s", result.ForLLM)
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("calls = %d", calls.Load())
 	}
 	oversized.Store(true)
-	if result := tool.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError || strings.Contains(result.ForLLM, strings.Repeat("x", 50)) {
+	if result := tool.Execute(ctx, map[string]interface{}{"tool": "get_me", "arguments": map[string]interface{}{}}); !result.IsError || strings.Contains(result.ForLLM, strings.Repeat("x", 50)) {
 		t.Fatal("oversized result was not rejected without partial data")
 	}
 	oversized.Store(false)
 	if err := os.Chmod(keyPath, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if result := tool.Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError {
+	if result := tool.Execute(ctx, map[string]interface{}{"tool": "get_me", "arguments": map[string]interface{}{}}); !result.IsError {
 		t.Fatal("non-private control key accepted")
 	}
 	if calls.Load() != 2 {
@@ -268,89 +353,48 @@ func TestNativePrototypeToolDiscoversAndCallsWithoutIdentityArguments(t *testing
 	}))
 	defer open.Close()
 	before := admissions.Load()
-	if result := newNativePrototypeTool(open.URL, socket, keyPath).Execute(ctx, map[string]interface{}{"tool": "example", "arguments": map[string]interface{}{}}); !result.IsError {
+	if result := newNativePrototypeTool(open.URL, socket, keyPath).Execute(ctx, map[string]interface{}{"tool": "get_me", "arguments": map[string]interface{}{}}); !result.IsError {
 		t.Fatal("server accepting anonymous MCP requests was allowed")
 	}
 	if admissions.Load() != before {
 		t.Fatal("connector was called for an anonymously accessible MCP endpoint")
 	}
-	for _, mode := range []int32{1, 2} {
-		beforeMetadata := calls.Load()
-		largeMode.Store(mode)
-		offset := 0
-		var whole strings.Builder
-		var digest string
-		for page := 0; page < 100; page++ {
-			args := map[string]interface{}{"offset": strconv.Itoa(offset)}
-			if offset != 0 {
-				args["metadata_sha256"] = digest
-			}
-			if mode == 1 {
-				args["tool"] = "large"
-			}
-			result := local.Execute(ctx, args)
-			var chunk struct {
-				Chunk      string `json:"chunk"`
-				NextOffset *int   `json:"next_offset"`
-				SHA256     string `json:"sha256"`
-			}
-			if result.IsError || len(result.ForLLM) > 4000 || json.Unmarshal([]byte(result.ForLLM), &chunk) != nil || chunk.SHA256 == "" {
-				t.Fatalf("large discovery page %d was not retrievable", page)
-			}
-			if digest != "" && digest != chunk.SHA256 {
-				t.Fatal("metadata changed across pages")
-			}
-			digest = chunk.SHA256
-			whole.WriteString(chunk.Chunk)
-			if chunk.NextOffset == nil {
-				break
-			}
-			if *chunk.NextOffset <= offset {
-				t.Fatal("metadata offset did not advance")
-			}
-			offset = *chunk.NextOffset
+}
+
+func TestNativeCatalogConstructionSharesValidatedExecutor(t *testing.T) {
+	for _, localMode := range []bool{false, true} {
+		tools, err := NewNativePrototypeTools("http://127.0.0.1:13102/mcp", "/missing", "/missing", localMode)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if !json.Valid([]byte(whole.String())) || (mode == 1 && !strings.Contains(whole.String(), strings.Repeat("界", 2000))) || (mode == 2 && !strings.Contains(whole.String(), "operation_0499")) {
-			t.Fatal("large metadata was incomplete")
+		executor := tools[0].(*nativeMCPOperationTool).executor
+		if executor.localMode != localMode || executor.localWrite != localMode || len(executor.operations) != len(tools) {
+			t.Fatal("construction lost mode or membership")
 		}
-		if fmt.Sprintf("%x", sha256.Sum256([]byte(whole.String()))) != digest {
-			t.Fatal("metadata digest did not match reconstructed content")
+		for _, tool := range tools {
+			adapter := tool.(*nativeMCPOperationTool)
+			if adapter.executor != executor || !executor.operations[adapter.definition.Name] {
+				t.Fatal("adapters do not share complete validated membership")
+			}
 		}
-		if calls.Load() != beforeMetadata {
-			t.Fatal("metadata paging invoked an MCP tool")
+		if result := executor.Execute(context.Background(), map[string]interface{}{"tool": "unknown_operation", "arguments": map[string]interface{}{}}); !result.IsError || !strings.Contains(result.ForLLM, "not in static catalog") {
+			t.Fatal("unknown operation not denied before transport")
 		}
-	}
-	largeMode.Store(1)
-	first := local.Execute(ctx, map[string]interface{}{"tool": "large", "offset": "0"})
-	var original struct {
-		NextOffset int    `json:"next_offset"`
-		SHA256     string `json:"sha256"`
-	}
-	if first.IsError || json.Unmarshal([]byte(first.ForLLM), &original) != nil || original.NextOffset == 0 {
-		t.Fatal("initial metadata page unavailable")
-	}
-	largeMode.Store(2)
-	if result := local.Execute(ctx, map[string]interface{}{"offset": strconv.Itoa(original.NextOffset), "metadata_sha256": original.SHA256}); !result.IsError {
-		t.Fatal("changed metadata accepted as continuation")
-	}
-	beforeCall := calls.Load()
-	if result := local.Execute(ctx, map[string]interface{}{"tool": "delete_file", "arguments": map[string]interface{}{}, "offset": "0"}); !result.IsError || calls.Load() != beforeCall {
-		t.Fatal("metadata offset accepted on an operation call")
-	}
-	if result := local.Execute(ctx, map[string]interface{}{"offset": "512"}); !result.IsError {
-		t.Fatal("continuation without a digest accepted")
 	}
 }
 
-func TestMetadataPageBoundsAndUTF8(t *testing.T) {
-	data := []byte(`"` + strings.Repeat("<界", 300) + `"`)
-	for _, offset := range []int{-1, len(data), 3} {
-		if _, err := nativeMCPMetadataPage(data, offset, ""); err == nil {
-			t.Fatalf("invalid UTF-8 offset %d accepted", offset)
-		}
+func newNativePrototypeTool(endpoint, socket, controlFile string) *nativePrototypeTool {
+	return nativeExecutorForTest(endpoint, socket, controlFile, false)
+}
+
+func newNativeLocalPrototypeTool(endpoint, socket, controlFile string) *nativePrototypeTool {
+	return nativeExecutorForTest(endpoint, socket, controlFile, true)
+}
+
+func nativeExecutorForTest(endpoint, socket, controlFile string, localMode bool) *nativePrototypeTool {
+	tools, err := NewNativePrototypeTools(endpoint, socket, controlFile, localMode)
+	if err != nil {
+		panic(err)
 	}
-	page, err := nativeMCPMetadataPage(data, 0, "")
-	if err != nil || len(page) > 4000 {
-		t.Fatal("escaped metadata page exceeded the safe response limit")
-	}
+	return tools[0].(*nativeMCPOperationTool).executor
 }
