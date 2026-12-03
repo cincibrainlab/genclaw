@@ -1,0 +1,57 @@
+# Apply after the repository docker-compose.yml. This is a scoped gateway profile.
+services:
+  sciclaw-gateway:
+    image: "${GENCLAW_GATEWAY_IMAGE:?set a reviewed gateway image}"
+    build: !reset null
+    container_name: !reset null
+    user: "65532:65532"
+    group_add: !override
+      - "${GENCLAW_RUNNER_SOCKET_GID:?set the runner socket group}"
+      - "${GENCLAW_WORKSPACES_GID:?set the workspaces group}"
+    privileged: false
+    read_only: true
+    cap_add: !reset []
+    cap_drop: !override [ALL]
+    security_opt: !override [no-new-privileges:true]
+    network_mode: !reset null
+    networks: !override [genclaw-gateway-services]
+    ports: !reset []
+    tmpfs: !override
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777,size=67108864
+    environment:
+      HOME: /var/lib/genclaw
+      GENCLAW_EXEC_SANDBOX: runner
+      GENCLAW_EXEC_RUNNER_SOCKET: /run/genclaw-shell-runner/job.sock
+      PICOCLAW_AGENTS_DEFAULTS_RESTRICT_TO_WORKSPACE: "true"
+      PICOCLAW_AGENTS_DEFAULTS_WORKSPACE: /var/lib/genclaw/default-workspace
+    volumes: !override
+      - type: bind
+        source: "${GENCLAW_GATEWAY_STATE_DIR:?set the private gateway state directory}"
+        target: /var/lib/genclaw
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${GENCLAW_GATEWAY_CONFIG:?set the gateway config file}"
+        target: /var/lib/genclaw/.picoclaw/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${GENCLAW_WORKSPACES_DIR:?set the runner-visible workspaces directory}"
+        target: /workspaces
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${GENCLAW_RUNNER_SOCKET_DIR:-/run/genclaw-shell-runner}"
+        target: /run/genclaw-shell-runner
+        read_only: true
+        bind:
+          create_host_path: false
+
+networks:
+  genclaw-gateway-services:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
