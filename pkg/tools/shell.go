@@ -215,40 +215,53 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *To
 		}))
 		return UserErrorResult(guardError)
 	}
-	pandocStartedAt := time.Now()
-	withPandocDefaults, pandocErr := t.commandWithPandocDefaults(command)
-	pandocDuration = time.Since(pandocStartedAt)
-	if pandocErr != nil {
-		logger.ErrorCF("tool.exec", "Exec failed while preparing pandoc defaults", logFields(map[string]interface{}{
-			"error": pandocErr.Error(),
-		}))
-		return ErrorResult(pandocErr.Error())
+	mode := os.Getenv(execSandboxEnv)
+	if mode == "" {
+		pandocStartedAt := time.Now()
+		withPandocDefaults, pandocErr := t.commandWithPandocDefaults(command)
+		pandocDuration = time.Since(pandocStartedAt)
+		if pandocErr != nil {
+			logger.ErrorCF("tool.exec", "Exec failed while preparing pandoc defaults", logFields(map[string]interface{}{
+				"error": pandocErr.Error(),
+			}))
+			return ErrorResult(pandocErr.Error())
+		}
+		command = withPandocDefaults
+		commandExecPreview = truncateForLog(strings.TrimSpace(command), execCommandPreviewMax)
 	}
-	command = withPandocDefaults
-	commandExecPreview = truncateForLog(strings.TrimSpace(command), execCommandPreviewMax)
 
 	cmdCtx, cancel := context.WithTimeout(ctx, t.timeout)
 	defer cancel()
-
+	if mode == "runner" {
+		return t.executeShellRunner(cmdCtx, cwd, command)
+	}
 	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(cmdCtx, "powershell", "-NoProfile", "-NonInteractive", "-Command", command)
+	if mode != "" {
+		var err error
+		cmd, err = t.isolatedCommand(cmdCtx, mode, cwd, command)
+		if err != nil {
+			return ErrorResult(err.Error())
+		}
 	} else {
-		cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
+		if runtime.GOOS == "windows" {
+			cmd = exec.CommandContext(cmdCtx, "powershell", "-NoProfile", "-NonInteractive", "-Command", command)
+		} else {
+			cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
+		}
+		if cwd != "" {
+			cmd.Dir = cwd
+		}
+		envOverrides := make(map[string]string)
+		for k, v := range t.extraEnv {
+			envOverrides[k] = v
+		}
+		pathBase := envOverrides["PATH"]
+		if strings.TrimSpace(pathBase) == "" {
+			pathBase = os.Getenv("PATH")
+		}
+		envOverrides["PATH"] = mergedExecPATH(pathBase)
+		cmd.Env = mergeEnv(os.Environ(), envOverrides)
 	}
-	if cwd != "" {
-		cmd.Dir = cwd
-	}
-	envOverrides := make(map[string]string)
-	for k, v := range t.extraEnv {
-		envOverrides[k] = v
-	}
-	pathBase := envOverrides["PATH"]
-	if strings.TrimSpace(pathBase) == "" {
-		pathBase = os.Getenv("PATH")
-	}
-	envOverrides["PATH"] = mergedExecPATH(pathBase)
-	cmd.Env = mergeEnv(os.Environ(), envOverrides)
 
 	prepareCommandForTermination(cmd)
 
