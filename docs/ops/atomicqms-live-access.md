@@ -35,11 +35,12 @@ field limited to 16 KiB. GenClaw checks access both before the read and
 before the result reaches the provider. It keeps local filesystem tools and
 conversation history disabled.
 
-Leave the read option disabled on a deployed gateway until the connector can
-read atomically within the stable repository ID, recheck the sender's access,
-and return content through an approved inference path. The fixture proves
-the gateway contract with synthetic data. The existing verifier implements
-authorization and resync and does not serve repository contents.
+Enable the read option only with the Stack workspace-text verifier and a
+compatible AtomicQMS build. The verifier binds the read to the channel's
+repository ID and requests the file with the sender's credential. GenClaw
+needs only the verifier socket. The credential socket and key belong to the
+broker and verifier. Keep this text reader disabled on deployed gateways
+until their trust boundary and inference path are verified.
 
 Ordinary queued jobs carry the original gateway identity into scoped progress
 and final replies. This identity is deliberately omitted from persisted JSON;
@@ -60,9 +61,9 @@ last successful refresh in this process. Each delivery attempt rechecks the
 view. A changed view withholds the stale result. Registration and invocation
 require Fluxer's bot slash-command support.
 
-The Stack verifier needs a trusted lookup for each sender's verified
-AtomicQMS account and OAuth credential. The socket grants no repository
-write access and sends no token to GenClaw. Stack #12 owns the credential
-bridge. Its local personal-DM prototype does not provide a shared-channel
-credential source. Route snapshots also expire, so an event-only service needs
-an on-demand refresh path before enabling the gate.
+The Stack #12 shared-channel broker supplies the verified account and OAuth
+credential to the verifier. A missing or unusable link fails closed. Ordinary
+channel turns produce no reply in that case, and a supported `/resync` command
+uses its generic ephemeral failure message. Account linking belongs in the
+private sign-in flow. Route snapshots expire and use the verifier's on-demand
+refresh path.
