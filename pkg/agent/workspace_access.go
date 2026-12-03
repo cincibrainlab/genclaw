@@ -2,11 +2,49 @@ package agent
 
 import (
 	"context"
+	"os"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/workspaceaccess"
 )
+
+const workspaceReadTool = "read_workspace_file"
+
+func workspaceReadEnabled() bool {
+	return os.Getenv("GENCLAW_WORKSPACE_FILE_READS") == "1"
+}
+
+func workspaceReadDefinition() providers.ToolDefinition {
+	return providers.ToolDefinition{Type: "function", Function: providers.ToolFunctionDefinition{
+		Name: workspaceReadTool, Description: "Read a text file by path in this channel's AtomicQMS workspace.",
+		Parameters: map[string]any{
+			"type": "object", "additionalProperties": false, "required": []string{"path"},
+			"properties": map[string]any{"path": map[string]any{"type": "string"}},
+		},
+	}}
+}
+
+func (al *AgentLoop) protectedFileRead(ctx context.Context, opts processOptions, tc providers.ToolCall) (string, error) {
+	if !workspaceReadEnabled() || tc.Name != workspaceReadTool || len(tc.Arguments) != 1 || opts.WorkspaceIdentity == nil {
+		return "", workspaceaccess.ErrUnavailable
+	}
+	path, ok := tc.Arguments["path"].(string)
+	if !ok {
+		return "", workspaceaccess.ErrUnavailable
+	}
+	if err := al.checkWorkspace(ctx, opts.WorkspaceIdentity, opts.Channel, opts.ChatID); err != nil {
+		return "", err
+	}
+	text, err := al.accessGate.ReadFile(ctx, *opts.WorkspaceIdentity, path)
+	if err != nil {
+		return "The requested file could not be read in this channel’s workspace.", nil
+	}
+	if err := al.checkWorkspace(ctx, opts.WorkspaceIdentity, opts.Channel, opts.ChatID); err != nil {
+		return "", err
+	}
+	return text, nil
+}
 
 func (al *AgentLoop) checkWorkspace(ctx context.Context, identity *workspaceaccess.Identity, channel, chatID string) error {
 	if !al.protected {

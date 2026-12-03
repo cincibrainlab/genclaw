@@ -29,6 +29,10 @@ type liveAccessFixture struct {
 }
 
 func liveAccessSocket(t *testing.T) *liveAccessFixture {
+	return liveAccessSocketWithReader(t, nil)
+}
+
+func liveAccessSocketWithReader(t *testing.T, reader http.Handler) *liveAccessFixture {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("private Unix socket fixture")
@@ -48,9 +52,13 @@ func liveAccessSocket(t *testing.T) *liveAccessFixture {
 	}
 	fixture := &liveAccessFixture{}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reader != nil && r.URL.Path == "/v1/read-file" {
+			reader.ServeHTTP(w, r)
+			return
+		}
 		var identity workspaceaccess.Identity
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/authorize" || json.NewDecoder(r.Body).Decode(&identity) != nil ||
-			identity.SenderID != "11" || identity.GuildID != "22" || identity.ChannelID != "33" {
+			(identity.SenderID != "11" && !(reader != nil && identity.SenderID == "12")) || identity.GuildID != "22" || identity.ChannelID != "33" {
 			http.Error(w, "bad identity", 400)
 			return
 		}
@@ -69,6 +77,86 @@ func liveAccessSocket(t *testing.T) *liveAccessFixture {
 	t.Cleanup(func() { server.Close() })
 	t.Setenv("GENCLAW_ATOMICQMS_ACCESS_SOCKET", path)
 	return fixture
+}
+
+type workspaceReadProvider struct {
+	calls int
+	args  map[string]any
+	text  string
+}
+
+func (*workspaceReadProvider) GetDefaultModel() string { return "fixture" }
+
+func (p *workspaceReadProvider) Chat(_ context.Context, messages []providers.Message, definitions []providers.ToolDefinition, _ string, _ map[string]any) (*providers.LLMResponse, error) {
+	if len(definitions) != 1 || definitions[0].Function.Name != workspaceReadTool {
+		return nil, errors.New("scope allowed an unexpected tool")
+	}
+	p.calls++
+	if p.calls == 1 {
+		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{ID: "read", Name: workspaceReadTool, Arguments: p.args}}}, nil
+	}
+	p.text = messages[len(messages)-1].Content
+	return &providers.LLMResponse{Content: "Scoped answer"}, nil
+}
+
+func TestWorkspaceAccessScopedTextRead(t *testing.T) {
+	for _, mode := range []string{"sender 11", "sender 12", "other repository argument", "wrong response repository", "revoked during read"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("GENCLAW_WORKSPACE_FILE_READS", "1")
+			msg := trustedAccessMessage()
+			if mode == "sender 12" {
+				msg.SenderID = "12"
+				msg.WorkspaceIdentity.SenderID = "12"
+				msg.Metadata["user_id"] = "12"
+			}
+			var reads atomic.Int32
+			var fixture *liveAccessFixture
+			fixture = liveAccessSocketWithReader(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reads.Add(1)
+				var input struct {
+					workspaceaccess.Identity
+					Path string `json:"path"`
+				}
+				if json.NewDecoder(r.Body).Decode(&input) != nil || input.Identity != *msg.WorkspaceIdentity || input.Path != "protocol.md" {
+					t.Error("read did not use the trusted channel and sender binding")
+					w.WriteHeader(400)
+					return
+				}
+				if mode == "wrong response repository" {
+					fmt.Fprint(w, `{"workspace_id":"repo-two","text":"private sibling protocol"}`)
+					return
+				}
+				if mode == "revoked during read" {
+					fixture.revoked.Store(true)
+				}
+				fmt.Fprint(w, `{"workspace_id":"repo-one","text":"bound workspace protocol"}`)
+			}))
+			provider := &workspaceReadProvider{args: map[string]any{"path": "protocol.md"}}
+			if mode == "other repository argument" {
+				provider.args["workspace_id"] = "repo-two"
+			}
+			al, _ := protectedTestLoop(t, provider)
+			_, err := al.RunJob(t.Context(), msg, nil)
+			switch mode {
+			case "sender 11", "sender 12":
+				if err != nil || reads.Load() != 1 || provider.text != "bound workspace protocol" {
+					t.Fatal("bound read failed", err, reads.Load(), provider.text)
+				}
+			case "other repository argument":
+				if !errors.Is(err, workspaceaccess.ErrUnavailable) || reads.Load() != 0 {
+					t.Fatal("model-selected repository reached reader", err, reads.Load())
+				}
+			case "wrong response repository":
+				if err != nil || reads.Load() != 1 || provider.text == "" || strings.Contains(provider.text, "private sibling protocol") {
+					t.Fatal("unbound response reached provider", err, reads.Load(), provider.text)
+				}
+			case "revoked during read":
+				if !errors.Is(err, workspaceaccess.ErrUnavailable) || reads.Load() != 1 || provider.calls != 1 {
+					t.Fatal("revoked read reached provider", err, reads.Load(), provider.calls)
+				}
+			}
+		})
+	}
 }
 
 type accessFlightProvider struct {
@@ -189,7 +277,7 @@ func TestWorkspaceAccessRealAgentFlight(t *testing.T) {
 }
 
 func TestWorkspaceAccessDeniedStartAndUnscopedEntrancesNeverCallProvider(t *testing.T) {
-	for _, mode := range []string{"denied", "unbound", "DM", "forged metadata", "recovered job", "system", "CLI", "heartbeat"} {
+	for _, mode := range []string{"denied", "unbound", "other workspace", "DM", "forged metadata", "recovered job", "system", "CLI", "heartbeat"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := liveAccessSocket(t)
 			provider := &accessFlightProvider{}
@@ -200,6 +288,8 @@ func TestWorkspaceAccessDeniedStartAndUnscopedEntrancesNeverCallProvider(t *test
 				fixture.revoked.Store(true)
 			case "unbound":
 				msg.WorkspaceIdentity = nil
+			case "other workspace":
+				msg.WorkspaceIdentity.WorkspaceID = "repo-two"
 			case "DM":
 				msg.WorkspaceIdentity.GuildID = ""
 				msg.Metadata["guild_id"] = ""

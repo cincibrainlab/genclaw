@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const socketEnv = "GENCLAW_ATOMICQMS_ACCESS_SOCKET"
@@ -92,6 +94,32 @@ func (g *Gate) Authorize(ctx context.Context, identity Identity) (Identity, erro
 	}
 	identity.WorkspaceID = grant.WorkspaceID
 	return identity, nil
+}
+
+// ReadFile asks the trusted verifier to read from the pinned AtomicQMS
+// repository. The verifier must independently check the sender and route
+// against this same ID before accessing repository contents.
+func (g *Gate) ReadFile(ctx context.Context, identity Identity, path string) (string, error) {
+	const maxText = 16 << 10
+	if g == nil || !snowflake(identity.SenderID) || !snowflake(identity.GuildID) || !snowflake(identity.ChannelID) ||
+		!workspaceID(identity.WorkspaceID) || !fs.ValidPath(path) || path == "." || len(path) > 1024 ||
+		strings.ContainsAny(path, "\\%\x00\r\n") {
+		return "", ErrUnavailable
+	}
+	request := struct {
+		Identity
+		Path string `json:"path"`
+	}{identity, path}
+	var result struct {
+		WorkspaceID string  `json:"workspace_id"`
+		Text        *string `json:"text"`
+	}
+	if err := g.request(ctx, "/v1/read-file", request, &result, 6*maxText+4096); err != nil ||
+		result.WorkspaceID != identity.WorkspaceID || result.Text == nil || len(*result.Text) > maxText ||
+		!utf8.ValidString(*result.Text) || strings.ContainsRune(*result.Text, 0) {
+		return "", ErrUnavailable
+	}
+	return *result.Text, nil
 }
 
 // Resync returns the current verified workspace IDs for the authenticated
