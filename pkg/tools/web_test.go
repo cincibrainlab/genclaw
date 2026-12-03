@@ -4,11 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+// webFetchFixture routes a public fixture hostname into a local test server.
+func webFetchFixture(server *httptest.Server, maxChars int) (*WebFetchTool, string) {
+	tool := NewWebFetchTool(maxChars)
+	dialer := &net.Dialer{}
+	tool.client.Transport = &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, server.Listener.Addr().String())
+		},
+		DisableKeepAlives: true,
+	}
+	return tool, "http://fixture.example"
+}
 
 // TestWebTool_WebFetch_Success verifies successful URL fetching
 func TestWebTool_WebFetch_Success(t *testing.T) {
@@ -19,10 +33,10 @@ func TestWebTool_WebFetch_Success(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tool := NewWebFetchTool(50000)
+	tool, fixtureURL := webFetchFixture(server, 50000)
 	ctx := context.Background()
 	args := map[string]interface{}{
-		"url": server.URL,
+		"url": fixtureURL,
 	}
 
 	result := tool.Execute(ctx, args)
@@ -55,10 +69,10 @@ func TestWebTool_WebFetch_JSON(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tool := NewWebFetchTool(50000)
+	tool, fixtureURL := webFetchFixture(server, 50000)
 	ctx := context.Background()
 	args := map[string]interface{}{
-		"url": server.URL,
+		"url": fixtureURL,
 	}
 
 	result := tool.Execute(ctx, args)
@@ -68,7 +82,7 @@ func TestWebTool_WebFetch_JSON(t *testing.T) {
 		t.Errorf("Expected success, got IsError=true: %s", result.ForLLM)
 	}
 
-	// ForUser should contain formatted JSON
+	// ForUser should contain the JSON content
 	if !strings.Contains(result.ForUser, "key") && !strings.Contains(result.ForUser, "value") {
 		t.Errorf("Expected ForUser to contain JSON data, got: %s", result.ForUser)
 	}
@@ -146,10 +160,11 @@ func TestWebTool_WebFetch_Truncation(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tool := NewWebFetchTool(1000) // Limit to 1000 chars
+	tool, fixtureURL := webFetchFixture(server, 1000)
 	ctx := context.Background()
 	args := map[string]interface{}{
-		"url": server.URL,
+		"url":      fixtureURL,
+		"maxChars": float64(1000000),
 	}
 
 	result := tool.Execute(ctx, args)
@@ -163,8 +178,8 @@ func TestWebTool_WebFetch_Truncation(t *testing.T) {
 	resultMap := make(map[string]interface{})
 	json.Unmarshal([]byte(result.ForUser), &resultMap)
 	if text, ok := resultMap["text"].(string); ok {
-		if len(text) > 1100 { // Allow some margin
-			t.Errorf("Expected content to be truncated to ~1000 chars, got: %d", len(text))
+		if len(text) != 1000 {
+			t.Errorf("Expected content to be truncated to 1000 bytes, got: %d", len(text))
 		}
 	}
 
@@ -207,10 +222,10 @@ func TestWebTool_WebFetch_HTMLExtraction(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tool := NewWebFetchTool(50000)
+	tool, fixtureURL := webFetchFixture(server, 50000)
 	ctx := context.Background()
 	args := map[string]interface{}{
-		"url": server.URL,
+		"url": fixtureURL,
 	}
 
 	result := tool.Execute(ctx, args)

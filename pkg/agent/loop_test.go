@@ -1243,41 +1243,53 @@ func TestProcessDirectWithChannel_NonDiscordNoAutoRecallInjection(t *testing.T) 
 	}
 }
 
+type localPrefetchFixture struct {
+	*tools.WebFetchTool
+}
+
+func (localPrefetchFixture) Execute(_ context.Context, args map[string]interface{}) *tools.ToolResult {
+	return &tools.ToolResult{ForUser: "Local prefetch fixture for " + args["url"].(string)}
+}
+
 func TestProcessDirectWithChannel_LocalModePrefetchesURL(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`<html><body><article>Local prefetch test payload</article></body></html>`))
-	}))
-	defer server.Close()
+	for _, tc := range []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{"public page", "https://fixture.example/page", true},
+		{"private destination", "http://127.0.0.1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Agents.Defaults.Workspace = t.TempDir()
+			cfg.Agents.Defaults.Model = "test-model"
+			cfg.Agents.Defaults.Mode = config.ModePhi
+			provider := &captureMockProvider{response: "prefetch-ok"}
+			al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+			if tc.want {
+				al.RegisterTool(localPrefetchFixture{tools.NewWebFetchTool(50000)})
+			}
 
-	tmpDir := t.TempDir()
-	cfg := config.DefaultConfig()
-	cfg.Agents.Defaults.Workspace = tmpDir
-	cfg.Agents.Defaults.Model = "test-model"
-	cfg.Agents.Defaults.Mode = config.ModePhi
-
-	msgBus := bus.NewMessageBus()
-	provider := &captureMockProvider{response: "prefetch-ok"}
-	al := NewAgentLoop(cfg, msgBus, provider)
-
-	_, err := al.ProcessDirectWithChannel(
-		context.Background(),
-		"Please summarize this page: "+server.URL,
-		"cli:prefetch",
-		"cli",
-		"direct",
-		"user-1",
-	)
-	if err != nil {
-		t.Fatalf("ProcessDirectWithChannel failed: %v", err)
-	}
-
-	userPrompt := provider.LastUserPrompt()
-	if !strings.Contains(userPrompt, "## Prefetched Context (web_fetch)") {
-		t.Fatalf("expected local prefetch context in user prompt, got: %s", userPrompt)
-	}
-	if !strings.Contains(userPrompt, server.URL) {
-		t.Fatalf("expected prefetched payload to include URL, got: %s", userPrompt)
+			_, err := al.ProcessDirectWithChannel(
+				context.Background(),
+				"Please summarize this page: "+tc.url,
+				"cli:prefetch",
+				"cli",
+				"direct",
+				"user-1",
+			)
+			if err != nil {
+				t.Fatalf("ProcessDirectWithChannel failed: %v", err)
+			}
+			userPrompt := provider.LastUserPrompt()
+			if got := strings.Contains(userPrompt, "## Prefetched Context (web_fetch)"); got != tc.want {
+				t.Fatalf("prefetch context present = %v, want %v", got, tc.want)
+			}
+			if tc.want && !strings.Contains(userPrompt, "Local prefetch fixture for "+tc.url) {
+				t.Fatal("prefetched payload is missing from the user prompt")
+			}
+		})
 	}
 }
 
