@@ -1221,7 +1221,7 @@ func (d *localTurnDiagnostics) recordLLMResponse(duration time.Duration, respons
 	}
 }
 
-func (d *localTurnDiagnostics) recordToolExecution(duration time.Duration, result *tools.ToolResult) {
+func (d *localTurnDiagnostics) recordToolExecution(toolName string, duration time.Duration, result *tools.ToolResult) {
 	if d == nil {
 		return
 	}
@@ -1239,11 +1239,15 @@ func (d *localTurnDiagnostics) recordToolExecution(duration time.Duration, resul
 		d.ToolErrorCount++
 		if d.FailurePhase == "" {
 			d.FailurePhase = "tool_execution"
-			errText := strings.TrimSpace(result.ForLLM)
-			if errText == "" && result.Err != nil {
-				errText = result.Err.Error()
+			if toolName == tools.ExecToolName {
+				d.FailureReason = "shell command failed"
+			} else {
+				errText := strings.TrimSpace(result.ForLLM)
+				if errText == "" && result.Err != nil {
+					errText = result.Err.Error()
+				}
+				d.FailureReason = utils.Truncate(compactLine(errText), 180)
 			}
-			d.FailureReason = utils.Truncate(compactLine(errText), 180)
 		}
 	}
 	if result.Async {
@@ -1628,10 +1632,8 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 				},
 			})
 
-			// Log tool call with arguments preview
-			argsJSON, _ := json.Marshal(tc.Arguments)
-			argsPreview := utils.Truncate(string(argsJSON), 200)
-			logger.InfoCF("agent", fmt.Sprintf("Tool call: %s(%s)", tc.Name, argsPreview),
+			// Log tool call
+			logger.InfoCF("agent", tools.ToolCallLogMessage(tc.Name, tc.Arguments),
 				map[string]interface{}{
 					"tool":      tc.Name,
 					"iteration": iteration,
@@ -1660,7 +1662,7 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 				asyncToolUsed = true
 			}
 			if localDiag != nil {
-				localDiag.recordToolExecution(time.Since(toolStartedAt), toolResult)
+				localDiag.recordToolExecution(tc.Name, time.Since(toolStartedAt), toolResult)
 			}
 			if tc.Name == "message" {
 				if content, ok := tc.Arguments["content"].(string); ok {
@@ -2217,19 +2219,31 @@ func formatMessagesForLog(messages []providers.Message) string {
 	}
 
 	var result string
+	toolNames := make(map[string]string)
 	result += "[\n"
 	for i, msg := range messages {
 		result += fmt.Sprintf("  [%d] Role: %s\n", i, msg.Role)
 		if msg.ToolCalls != nil && len(msg.ToolCalls) > 0 {
 			result += "  ToolCalls:\n"
 			for _, tc := range msg.ToolCalls {
-				result += fmt.Sprintf("    - ID: %s, Type: %s, Name: %s\n", tc.ID, tc.Type, tc.Name)
-				if tc.Function != nil {
+				name := tc.Name
+				if tc.Function != nil && (name == "" || tc.Function.Name == tools.ExecToolName) {
+					name = tc.Function.Name
+				}
+				if tc.ID != "" {
+					toolNames[tc.ID] = name
+				}
+				result += fmt.Sprintf("    - ID: %s, Type: %s, Name: %s\n", tc.ID, tc.Type, name)
+				if tc.Function != nil && name != tools.ExecToolName {
 					result += fmt.Sprintf("      Arguments: %s\n", utils.Truncate(tc.Function.Arguments, 200))
 				}
 			}
 		}
-		if msg.Content != "" {
+		name := msg.ToolName
+		if name == "" || toolNames[msg.ToolCallID] == tools.ExecToolName {
+			name = toolNames[msg.ToolCallID]
+		}
+		if msg.Content != "" && (msg.Role != "tool" || (name != "" && name != tools.ExecToolName)) {
 			content := utils.Truncate(msg.Content, 200)
 			result += fmt.Sprintf("  Content: %s\n", content)
 		}
