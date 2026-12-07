@@ -27,7 +27,9 @@ func routingCmd() {
 	case "list":
 		routingListCmd()
 	case "add":
-		routingAddCmd()
+		if !routingAddCmd() {
+			os.Exit(1)
+		}
 	case "remove":
 		routingRemoveCmd()
 	case "set-users":
@@ -61,7 +63,8 @@ func routingHelp() {
 	fmt.Printf("\nRouting commands:\n")
 	fmt.Printf("  %s routing status\n", commandName)
 	fmt.Printf("  %s routing list\n", commandName)
-	fmt.Printf("  %s routing add --channel <channel> --chat-id <id> --workspace <abs_path> --allow <id1,id2> [--label <name>] [--no-mention] [--mode <default|cloud|phi|vm>] [--local-backend <ollama>] [--local-model <id>] [--local-preset <name>]\n", commandName)
+	fmt.Printf("  %s routing add --channel <channel> --chat-id <id> [--workspace <abs_path>] [--allow <id1,id2>] [--label <name>] [--require-mention|--no-mention] [--mode <default|cloud|phi|vm>] [--local-backend <ollama>] [--local-model <id>] [--local-preset <name>]\n", commandName)
+	fmt.Printf("      (a new mapping needs --workspace and --allow; an existing mapping keeps any field you omit)\n")
 	fmt.Printf("  %s routing remove --channel <channel> --chat-id <id>\n", commandName)
 	fmt.Printf("  %s routing set-users --channel <channel> --chat-id <id> --allow <id1,id2>\n", commandName)
 	fmt.Printf("  %s routing set-runtime --channel <channel> --chat-id <id> --mode <default|cloud|phi|vm> [--local-backend <ollama>] [--local-model <id>] [--local-preset <name>]\n", commandName)
@@ -133,6 +136,7 @@ func routingListCmd() {
 		fmt.Printf("  workspace: %s\n", m.Workspace)
 		fmt.Printf("  allowed_senders: %s\n", strings.Join(m.AllowedSenders, ","))
 		fmt.Printf("  label: %s\n", label)
+		fmt.Printf("  require_mention: %t\n", m.MentionRequired())
 		mode := mappingModeDisplay(m)
 		fmt.Printf("  mode: %s\n", mode)
 		if strings.TrimSpace(m.LocalBackend) != "" {
@@ -147,12 +151,21 @@ func routingListCmd() {
 	}
 }
 
-func routingAddCmd() {
+func routingAddCmd() bool {
 	channel, chatID, workspace, allowCSV, label := "", "", "", "", ""
+	workspaceSet, allowSet, labelSet := false, false, false
 	modeRaw, localBackend, localModel, localPreset := "", "", "", ""
-	noMention := false
+	modeSetFlag, localBackendSet, localModelSet, localPresetSet := false, false, false, false
+	mentionSet, mentionRequired := false, true
 	args := os.Args[3:]
 	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--channel", "--chat-id", "--workspace", "--allow", "--label", "--mode", "--local-backend", "--local-model", "--local-preset":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+				fmt.Printf("Error: %s requires a value\n", args[i])
+				return false
+			}
+		}
 		switch args[i] {
 		case "--channel":
 			if i+1 < len(args) {
@@ -167,104 +180,149 @@ func routingAddCmd() {
 		case "--workspace":
 			if i+1 < len(args) {
 				workspace = args[i+1]
+				workspaceSet = true
 				i++
 			}
 		case "--allow":
 			if i+1 < len(args) {
 				allowCSV = args[i+1]
+				allowSet = true
 				i++
 			}
 		case "--label":
 			if i+1 < len(args) {
 				label = args[i+1]
+				labelSet = true
 				i++
 			}
 		case "--no-mention":
-			noMention = true
+			mentionSet = true
+			mentionRequired = false
+		case "--require-mention":
+			mentionSet = true
+			mentionRequired = true
 		case "--mode":
 			if i+1 < len(args) {
 				modeRaw = args[i+1]
+				modeSetFlag = true
 				i++
 			}
 		case "--local-backend":
 			if i+1 < len(args) {
 				localBackend = args[i+1]
+				localBackendSet = true
 				i++
 			}
 		case "--local-model":
 			if i+1 < len(args) {
 				localModel = args[i+1]
+				localModelSet = true
 				i++
 			}
 		case "--local-preset":
 			if i+1 < len(args) {
 				localPreset = args[i+1]
+				localPresetSet = true
 				i++
 			}
 		}
 	}
 
-	if strings.TrimSpace(channel) == "" || strings.TrimSpace(chatID) == "" || strings.TrimSpace(workspace) == "" || strings.TrimSpace(allowCSV) == "" {
-		fmt.Println("Usage: routing add --channel <channel> --chat-id <id> --workspace <abs_path> --allow <id1,id2> [--label <name>] [--no-mention] [--mode <default|cloud|phi|vm>] [--local-backend <ollama>] [--local-model <id>] [--local-preset <name>]")
-		return
-	}
-
-	mode, modeSet, err := parseRoutingModeFlag(modeRaw)
-	if err != nil {
-		fmt.Printf("Error: %v\n", err)
-		return
-	}
-	localBackend = strings.TrimSpace(strings.ToLower(localBackend))
-	localModel = strings.TrimSpace(localModel)
-	localPreset = strings.TrimSpace(localPreset)
-	if !modeSet && (localBackend != "" || localModel != "" || localPreset != "") {
-		mode = config.ModePhi
+	if strings.TrimSpace(channel) == "" || strings.TrimSpace(chatID) == "" {
+		fmt.Println("Usage: routing add --channel <channel> --chat-id <id> [--workspace <abs_path>] [--allow <id1,id2>] [--label <name>] [--require-mention|--no-mention] [--mode <default|cloud|phi|vm>] [--local-backend <ollama>] [--local-model <id>] [--local-preset <name>]")
+		return false
 	}
 
 	cfg, err := loadConfig()
 	if err != nil {
 		fmt.Printf("Error loading config: %v\n", err)
-		return
-	}
-
-	allowed := parseAllowListCSV(allowCSV)
-	if len(allowed) == 0 {
-		fmt.Println("Error: --allow must include at least one sender id")
-		return
-	}
-
-	m := config.RoutingMapping{
-		Channel:        channel,
-		ChatID:         chatID,
-		Workspace:      workspace,
-		AllowedSenders: allowed,
-		Label:          label,
-		Mode:           mode,
-		LocalBackend:   localBackend,
-		LocalModel:     localModel,
-		LocalPreset:    localPreset,
-	}
-	if noMention {
-		f := false
-		m.RequireMention = &f
+		return false
 	}
 
 	key := routingMappingKey(channel, chatID)
-	updated := false
+	index := -1
 	for i := range cfg.Routing.Mappings {
 		if routingMappingKey(cfg.Routing.Mappings[i].Channel, cfg.Routing.Mappings[i].ChatID) == key {
-			cfg.Routing.Mappings[i] = m
-			updated = true
+			index = i
 			break
 		}
 	}
-	if !updated {
-		cfg.Routing.Mappings = append(cfg.Routing.Mappings, m)
+	if index < 0 && (!workspaceSet || strings.TrimSpace(workspace) == "" || !allowSet) {
+		fmt.Println("Usage: routing add --channel <channel> --chat-id <id> --workspace <abs_path> --allow <id1,id2> [--label <name>] [--require-mention|--no-mention] [--mode <default|cloud|phi|vm>] [--local-backend <ollama>] [--local-model <id>] [--local-preset <name>]")
+		return false
+	}
+
+	update := routingMappingUpdate{Channel: channel, ChatID: chatID}
+	if workspaceSet {
+		if strings.TrimSpace(workspace) == "" {
+			fmt.Println("Error: --workspace must not be empty")
+			return false
+		}
+		update.Workspace = &workspace
+	}
+	if allowSet {
+		allowed := parseAllowListCSV(allowCSV)
+		if len(allowed) == 0 {
+			fmt.Println("Error: --allow must include at least one sender id")
+			return false
+		}
+		update.AllowedSenders = allowed
+	}
+	if labelSet {
+		update.Label = &label
+	}
+	if mentionSet {
+		update.RequireMention = &mentionRequired
+	}
+
+	if modeSetFlag {
+		mode, _, err := parseRoutingModeFlag(modeRaw)
+		if err != nil {
+			fmt.Printf("Error: %v\n", err)
+			return false
+		}
+		update.Mode = &mode
+	}
+	localFlagsSet := localBackendSet || localModelSet || localPresetSet
+	if localFlagsSet {
+		if modeSetFlag && update.Mode != nil && *update.Mode != config.ModePhi {
+			fmt.Println("Error: --local-* flags require --mode phi")
+			return false
+		}
+		if !modeSetFlag {
+			phi := config.ModePhi
+			update.Mode = &phi
+		}
+		if localBackendSet {
+			v := strings.TrimSpace(strings.ToLower(localBackend))
+			update.LocalBackend = &v
+		}
+		if localModelSet {
+			v := strings.TrimSpace(localModel)
+			update.LocalModel = &v
+		}
+		if localPresetSet {
+			v := strings.TrimSpace(localPreset)
+			update.LocalPreset = &v
+		}
+	}
+	if modeSetFlag && update.Mode != nil && *update.Mode != config.ModePhi && !localFlagsSet {
+		empty := ""
+		update.LocalBackend = &empty
+		update.LocalModel = &empty
+		update.LocalPreset = &empty
+	}
+
+	updated := index >= 0
+	if updated {
+		cfg.Routing.Mappings[index] = applyRoutingMappingUpdate(cfg.Routing.Mappings[index], update)
+	} else {
+		cfg.Routing.Mappings = append(cfg.Routing.Mappings, applyRoutingMappingUpdate(config.RoutingMapping{}, update))
 	}
 
 	if err := config.SaveConfig(getConfigPath(), cfg); err != nil {
 		fmt.Printf("Error saving config: %v\n", err)
-		return
+		return false
 	}
 	// Fire the addon hook inline (no-op in CLI processes since
 	// addonDispatcher is nil there) and nudge the gateway to reload routing.
@@ -282,6 +340,57 @@ func routingAddCmd() {
 	} else {
 		fmt.Printf("Added routing mapping for %s:%s\n", channel, chatID)
 	}
+	return true
+}
+
+// routingMappingUpdate carries only the fields the caller explicitly set, so a
+// partial routing add keeps every other field of an existing mapping.
+type routingMappingUpdate struct {
+	Channel        string
+	ChatID         string
+	Workspace      *string
+	AllowedSenders config.FlexibleStringSlice
+	Label          *string
+	RequireMention *bool
+	Mode           *string
+	LocalBackend   *string
+	LocalModel     *string
+	LocalPreset    *string
+}
+
+func applyRoutingMappingUpdate(existing config.RoutingMapping, update routingMappingUpdate) config.RoutingMapping {
+	out := existing
+	if update.Channel != "" {
+		out.Channel = update.Channel
+	}
+	if update.ChatID != "" {
+		out.ChatID = update.ChatID
+	}
+	if update.Workspace != nil {
+		out.Workspace = *update.Workspace
+	}
+	if update.AllowedSenders != nil {
+		out.AllowedSenders = update.AllowedSenders
+	}
+	if update.Label != nil {
+		out.Label = *update.Label
+	}
+	if update.RequireMention != nil {
+		out.RequireMention = update.RequireMention
+	}
+	if update.Mode != nil {
+		out.Mode = *update.Mode
+	}
+	if update.LocalBackend != nil {
+		out.LocalBackend = *update.LocalBackend
+	}
+	if update.LocalModel != nil {
+		out.LocalModel = *update.LocalModel
+	}
+	if update.LocalPreset != nil {
+		out.LocalPreset = *update.LocalPreset
+	}
+	return out
 }
 
 func routingRemoveCmd() {

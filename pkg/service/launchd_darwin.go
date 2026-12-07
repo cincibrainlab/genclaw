@@ -176,14 +176,19 @@ func (m *launchdManager) Status() (Status, error) {
 }
 
 func (m *launchdManager) Logs(lines int) (string, error) {
-	sections := map[string]string{}
-	if out, err := tailFileLines(m.stdoutPath, lines); err == nil {
-		sections[m.stdoutPath] = out
+	paths := []string{m.stderrPath, m.stdoutPath}
+	stdoutInfo, stdoutErr := os.Stat(m.stdoutPath)
+	stderrInfo, stderrErr := os.Stat(m.stderrPath)
+	if stdoutErr == nil && stderrErr == nil && stdoutInfo.ModTime().Before(stderrInfo.ModTime()) {
+		paths[0], paths[1] = paths[1], paths[0]
 	}
-	if out, err := tailFileLines(m.stderrPath, lines); err == nil {
-		sections[m.stderrPath] = out
+	var ordered []string
+	for _, path := range paths {
+		if out, err := tailFileLines(path, lines); err == nil && strings.TrimSpace(out) != "" {
+			ordered = append(ordered, fmt.Sprintf("==> %s <==\n%s", path, out))
+		}
 	}
-	combined := combineLogSections(sections)
+	combined := strings.Join(ordered, "\n")
 	if strings.TrimSpace(combined) == "" {
 		return "", fmt.Errorf("no launchd logs found at %s or %s", m.stdoutPath, m.stderrPath)
 	}

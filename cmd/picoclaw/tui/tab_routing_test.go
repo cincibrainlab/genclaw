@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"regexp"
@@ -97,7 +98,7 @@ func TestRoutingAddMappingCmd_ExpandsWorkspacePath(t *testing.T) {
 		home:     "/Users/tester",
 		shellOut: "ok",
 	}
-	cmd := routingAddMappingCmd(execStub, "discord", "123", "~/sciclaw/workspace", "u1", "", "", "", "", "")
+	cmd := routingAddMappingCmd(execStub, "discord", "123", "~/sciclaw/workspace", "u1", "", "", "", "", "", boolPointer(true))
 	msg := cmd().(routingActionMsg)
 	if !msg.ok {
 		t.Fatalf("expected ok routing action, got: %#v", msg)
@@ -105,6 +106,240 @@ func TestRoutingAddMappingCmd_ExpandsWorkspacePath(t *testing.T) {
 
 	if !strings.Contains(execStub.lastShell, "--workspace '/Users/tester/sciclaw/workspace'") {
 		t.Fatalf("routing add command missing expanded workspace: %q", execStub.lastShell)
+	}
+}
+
+func TestRoutingAddMappingCmd_MentionPolicyFlags(t *testing.T) {
+	required := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	_ = routingAddMappingCmd(required, "discord", "123", "/tmp/ws", "u1", "", "", "", "", "", boolPointer(true))().(routingActionMsg)
+	if !strings.Contains(required.lastShell, "--require-mention") || strings.Contains(required.lastShell, "--no-mention") {
+		t.Fatalf("required mention must pass only --require-mention: %q", required.lastShell)
+	}
+
+	optional := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	_ = routingAddMappingCmd(optional, "discord", "123", "/tmp/ws", "u1", "", "", "", "", "", boolPointer(false))().(routingActionMsg)
+	if !strings.Contains(optional.lastShell, "--no-mention") {
+		t.Fatalf("disabled mention must pass --no-mention: %q", optional.lastShell)
+	}
+
+	unset := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	_ = routingAddMappingCmd(unset, "discord", "123", "/tmp/ws", "u1", "", "", "", "", "", nil)().(routingActionMsg)
+	if strings.Contains(unset.lastShell, "--no-mention") || strings.Contains(unset.lastShell, "--require-mention") {
+		t.Fatalf("unset mention must not pass a mention flag: %q", unset.lastShell)
+	}
+}
+
+func TestRoutingAddMappingCmd_PreservesAllMappingFields(t *testing.T) {
+	execStub := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	_ = routingAddMappingCmd(execStub, "discord", "123", "/tmp/ws", "u1,u2", "project-a", "phi", "ollama", "qwen3.5:4b", "balanced", boolPointer(false))().(routingActionMsg)
+	for _, want := range []string{
+		"--allow 'u1,u2'", "--label 'project-a'", "--mode 'phi'",
+		"--local-backend 'ollama'", "--local-model 'qwen3.5:4b'", "--local-preset 'balanced'", "--no-mention",
+	} {
+		if !strings.Contains(execStub.lastShell, want) {
+			t.Fatalf("routing add command missing %q: %q", want, execStub.lastShell)
+		}
+	}
+}
+
+func TestRoutingAddMappingCmd_ReportsCLIError(t *testing.T) {
+	execStub := &routingTestExec{home: "/Users/tester", shellOut: "Error loading config: bad", shellErr: errors.New("exit status 1")}
+	msg := routingAddMappingCmd(execStub, "discord", "123", "", "", "", "", "", "", "", boolPointer(true))().(routingActionMsg)
+	if msg.ok {
+		t.Fatalf("CLI error must not be reported as success: %#v", msg)
+	}
+	if !strings.Contains(msg.output, "Error loading config") {
+		t.Fatalf("expected CLI error output, got %q", msg.output)
+	}
+}
+
+func TestRoutingAddMappingCmd_SkipsDisplayOnlyDashLabel(t *testing.T) {
+	execStub := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	_ = routingAddMappingCmd(execStub, "discord", "123", "/tmp/ws", "u1", "-", "", "", "", "", boolPointer(true))().(routingActionMsg)
+	if strings.Contains(execStub.lastShell, "--label") {
+		t.Fatalf("display placeholder label must not be replayed: %q", execStub.lastShell)
+	}
+}
+
+func TestParseRoutingList_ParsesMentionPolicy(t *testing.T) {
+	out := `Routing mappings (2):
+- discord 123
+  workspace: /tmp/project-a
+  allowed_senders: 111
+  label: project-a
+  require_mention: false
+- telegram 456
+  workspace: /tmp/project-b
+  allowed_senders: 222
+  label: project-b
+  require_mention: true
+`
+	rows := parseRoutingList(out)
+	if len(rows) != 2 {
+		t.Fatalf("rows=%d, want 2", len(rows))
+	}
+	if rows[0].MentionRequired {
+		t.Fatalf("discord row should not require mention: %#v", rows[0])
+	}
+	if !rows[1].MentionRequired {
+		t.Fatalf("telegram row should require mention: %#v", rows[1])
+	}
+}
+
+func TestParseRoutingList_MissingMentionLineDefaultsToRequired(t *testing.T) {
+	rows := parseRoutingList("Routing mappings (1):\n- discord 123\n  workspace: /tmp/project-a\n  allowed_senders: 111\n")
+	if len(rows) != 1 || !rows[0].MentionRequired {
+		t.Fatalf("missing require_mention must default to required: %#v", rows)
+	}
+}
+
+func TestRoutingDetailContent_ShowsMentionPolicy(t *testing.T) {
+	execStub := &routingTestExec{home: "/Users/tester"}
+	m := NewRoutingModel(execStub)
+	m.mappings = []routingRow{
+		{Channel: "discord", ChatID: "123", Workspace: "/tmp/project-a", AllowedSenders: "111", MentionRequired: false},
+	}
+	m.selectedRow = 0
+	m.detailVP.Width = 100
+	m.detailVP.Height = 20
+	m.rebuildDetailContent()
+
+	view := stripANSIForRoutingTest(m.detailVP.View())
+	for _, want := range []string{"@mention:", "Not required", "[n] Change @mention requirement"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("detail view missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestRoutingToggleMention_SendsOnlyMentionFields(t *testing.T) {
+	execStub := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	m := NewRoutingModel(execStub)
+	m.mappings = []routingRow{
+		{
+			Channel: "discord", ChatID: "123", Workspace: "/tmp/project-a", AllowedSenders: "111,222",
+			Label: "project-a", MentionRequired: true, Mode: "phi", LocalBackend: "ollama", LocalModel: "qwen3.5:4b", LocalPreset: "balanced",
+		},
+	}
+	m.selectedRow = 0
+
+	next, cmd := m.updateNormal(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")}, nil)
+	if cmd == nil {
+		t.Fatal("expected mention toggle command")
+	}
+	_ = cmd().(routingActionMsg)
+	for _, want := range []string{"--channel 'discord'", "--chat-id '123'", "--no-mention"} {
+		if !strings.Contains(execStub.lastShell, want) {
+			t.Fatalf("mention toggle command missing %q: %q", want, execStub.lastShell)
+		}
+	}
+	for _, unwanted := range []string{"--workspace", "--allow", "--label", "--mode", "--local-"} {
+		if strings.Contains(execStub.lastShell, unwanted) {
+			t.Fatalf("mention toggle must not replay %q: %q", unwanted, execStub.lastShell)
+		}
+	}
+	if next.mappings[0].MentionRequired {
+		t.Fatal("expected local row mention policy to flip to not required")
+	}
+}
+
+func TestRoutingToggleMention_IgnoresPressWhileSavePending(t *testing.T) {
+	execStub := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	m := NewRoutingModel(execStub)
+	m.mappings = []routingRow{{Channel: "discord", ChatID: "123", MentionRequired: true}}
+	m.selectedRow = 0
+	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")}
+
+	next, cmd := m.updateNormal(key, nil)
+	if cmd == nil || !next.mentionSaving {
+		t.Fatal("expected first toggle to dispatch and mark save pending")
+	}
+	next, cmd = next.updateNormal(key, nil)
+	if cmd != nil {
+		t.Fatal("second toggle must not dispatch while save is pending")
+	}
+	if next.mappings[0].MentionRequired {
+		t.Fatal("ignored second toggle must not flip the row again")
+	}
+
+	next.HandleAction(routingActionMsg{action: "set-mention", ok: true, channel: "discord", chatID: "123", mention: boolPointer(false)})
+	if next.mentionSaving {
+		t.Fatal("expected pending flag to clear after save completes")
+	}
+	if _, cmd = next.updateNormal(key, nil); cmd == nil {
+		t.Fatal("expected toggle to dispatch again after save completes")
+	}
+}
+
+func TestRoutingAddWizard_MentionStepDefaultsToRequired(t *testing.T) {
+	execStub := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	m := NewRoutingModel(execStub)
+	m.mode = routingAddWizard
+	m.wizardStep = addStepConfirm
+	m.wizardChannel = "discord"
+	m.wizardChatID = "123"
+	m.wizardPath = "/tmp/project-a"
+	m.wizardAllow = "111"
+	m.wizardMentionRequired = true
+
+	next, cmd := m.updateAddWizard(tea.KeyMsg{Type: tea.KeyEnter}, nil)
+	if cmd == nil {
+		t.Fatal("expected save command")
+	}
+	_ = cmd().(routingActionMsg)
+	if !strings.Contains(execStub.lastShell, "--require-mention") || strings.Contains(execStub.lastShell, "--no-mention") {
+		t.Fatalf("default wizard save must require @mention: %q", execStub.lastShell)
+	}
+	if next.mode != routingNormal {
+		t.Fatalf("mode = %v, want normal", next.mode)
+	}
+}
+
+func TestRoutingAddWizard_MentionStepCanDisable(t *testing.T) {
+	execStub := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	m := NewRoutingModel(execStub)
+	m.mode = routingAddWizard
+	m.wizardStep = addStepConfirm
+	m.wizardChannel = "discord"
+	m.wizardChatID = "123"
+	m.wizardPath = "/tmp/project-a"
+	m.wizardAllow = "111"
+	m.wizardMentionRequired = true
+
+	toggled, _ := m.updateAddWizard(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")}, nil)
+	if toggled.wizardMentionRequired {
+		t.Fatal("space should disable @mention requirement")
+	}
+	_, cmd := toggled.updateAddWizard(tea.KeyMsg{Type: tea.KeyEnter}, nil)
+	if cmd == nil {
+		t.Fatal("expected save command after confirm")
+	}
+	_ = cmd().(routingActionMsg)
+	if !strings.Contains(execStub.lastShell, "--no-mention") {
+		t.Fatalf("disabled mention must pass --no-mention: %q", execStub.lastShell)
+	}
+}
+
+func TestEditWorkspace_PreservesMentionPolicy(t *testing.T) {
+	execStub := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	m := NewRoutingModel(execStub)
+	m.mappings = []routingRow{
+		{Channel: "discord", ChatID: "123", Workspace: "/tmp/old", AllowedSenders: "111", MentionRequired: false},
+	}
+	m.selectedRow = 0
+
+	editing, _ := m.startEditWorkspace()
+	editing.editWorkspaceInput.SetValue("/tmp/new")
+	_, cmd := editing.updateEditWorkspace(tea.KeyMsg{Type: tea.KeyEnter}, nil)
+	if cmd == nil {
+		t.Fatal("expected save command")
+	}
+	_ = cmd().(routingActionMsg)
+	if !strings.Contains(execStub.lastShell, "--workspace '/tmp/new'") {
+		t.Fatalf("expected new workspace: %q", execStub.lastShell)
+	}
+	if !strings.Contains(execStub.lastShell, "--no-mention") {
+		t.Fatalf("workspace edit must preserve not-required mention policy: %q", execStub.lastShell)
 	}
 }
 
@@ -589,6 +824,31 @@ func TestRoutingDetailContent_DefaultModeExplainsGlobalFallback(t *testing.T) {
 	if !strings.Contains(view, "This room follows the app-wide AI setting") {
 		t.Fatalf("detail view missing default runtime explanation:\n%s", view)
 	}
+}
+
+func TestRoutingToggleMention_EnablesWhenCurrentlyDisabled(t *testing.T) {
+	execStub := &routingTestExec{home: "/Users/tester", shellOut: "ok"}
+	m := NewRoutingModel(execStub)
+	m.mappings = []routingRow{
+		{Channel: "discord", ChatID: "123", Workspace: "/tmp/project-a", AllowedSenders: "111", MentionRequired: false},
+	}
+	m.selectedRow = 0
+
+	next, cmd := m.updateNormal(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")}, nil)
+	if cmd == nil {
+		t.Fatal("expected mention toggle command")
+	}
+	_ = cmd().(routingActionMsg)
+	if !strings.Contains(execStub.lastShell, "--require-mention") {
+		t.Fatalf("enabling mention must pass --require-mention: %q", execStub.lastShell)
+	}
+	if !next.mappings[0].MentionRequired {
+		t.Fatal("expected local row mention policy to flip to required")
+	}
+}
+
+func boolPointer(v bool) *bool {
+	return &v
 }
 
 func stripANSIForRoutingTest(in string) string {

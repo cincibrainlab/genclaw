@@ -293,7 +293,7 @@ Platform notes:
 
 Give each project its own chat room. Routing maps a Discord or Telegram channel to a specific data folder so the agent only sees that project's files — while still having access to your shared personality, skills, and memory from `~/sciclaw`.
 
-**Mention to activate.** In routed channels the bot stays quiet unless someone `@mention`s it, so collaborators can talk freely without triggering responses. DMs always work without a mention.
+**Mention to activate.** In routed channels the bot stays quiet unless someone `@mention`s it, so collaborators can talk freely without triggering responses. DMs always work without a mention. This is the per-room default; in the app's Routing tab, the add wizard's review step has a **Require @mention** choice (Space toggles it), and `[n]` changes the setting for an existing mapping.
 
 Example:
 
@@ -320,6 +320,8 @@ sciclaw routing add \
   --allow 987654321098765432 \
   --no-mention
 ```
+
+`sciclaw routing list` shows the effective `require_mention` value for each mapping. In the app's Routing tab, press `[R]` to apply saved changes to the running gateway, or `[l]` to reload the list from disk. Editing another field, such as the folder with `[f]`, keeps the existing mention setting.
 
 Useful operations:
 - `sciclaw routing status`
