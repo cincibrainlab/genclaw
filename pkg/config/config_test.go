@@ -437,3 +437,22 @@ func TestEffectiveMode_DefaultIsCloud(t *testing.T) {
 		t.Errorf("EffectiveMode() for default config = %q, want %q", got, "cloud")
 	}
 }
+
+func TestJobsQueueLimitsMigrationAndValidation(t *testing.T) {
+	for _, tc := range []struct {
+		raw string
+		bad bool
+	}{{`{}`, false}, {`{"jobs":{"max_queued":8,"max_queued_per_user":2}}`, false}, {`{"jobs":{"max_queued":0}}`, true}, {`{"jobs":{"max_queued_per_user":-1}}`, true}} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(path)
+		if (err != nil) != tc.bad {
+			t.Fatalf("%s: %v", tc.raw, err)
+		}
+		if tc.raw == `{}` && (cfg.Jobs.MaxQueued != nil || cfg.Jobs.MaxQueuedPerUser != nil) {
+			t.Fatal("legacy config acquired admission defaults")
+		}
+	}
+}

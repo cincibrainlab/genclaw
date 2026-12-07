@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/routing"
+	"github.com/sipeed/picoclaw/pkg/voice"
 )
 
 func newTestDiscordChannel() *DiscordChannel {
@@ -1268,5 +1271,88 @@ func TestProcessIncomingMessage_NewMessageWithoutMention(t *testing.T) {
 	}
 	if got.Metadata["is_edit"] != "false" {
 		t.Fatalf("expected is_edit=false, got %q", got.Metadata["is_edit"])
+	}
+}
+
+func TestDiscordDeferredAudioDoesNotDownloadBeforeAdmission(t *testing.T) {
+	ch := newTestDiscordChannel()
+	defer ch.bus.Close()
+	ch.SetDeferredAudio(true)
+	ch.downloadAttachmentFn = func(string, string) string { t.Fatal("download before admission"); return "" }
+	ch.transcriber = &rejectAudioTranscriber{t: t}
+	ch.processIncomingMessage(&discordgo.Session{}, &discordgo.Message{ID: "audio", ChannelID: "room", Author: &discordgo.User{ID: "alice"}, Attachments: []*discordgo.MessageAttachment{{URL: "https://offline.invalid/voice.ogg", Filename: "voice.ogg", ContentType: "audio/ogg"}}}, false)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	msg, ok := ch.bus.ConsumeInbound(ctx)
+	if !ok {
+		t.Fatal("no deferred inbound")
+	}
+	limit := 1
+	storePath := filepath.Join(t.TempDir(), "jobs.json")
+	workspace := t.TempDir()
+	saved := routing.JobRecord{ID: "saved", State: routing.JobStateQueued, Class: routing.JobClassWrite, Workspace: workspace, Message: bus.InboundMessage{Channel: "discord", ChatID: "room", SessionKey: "discord:room", SenderID: "alice", Content: "saved"}}
+	records := struct {
+		Jobs []routing.JobRecord `json:"jobs"`
+	}{Jobs: []routing.JobRecord{saved}}
+	data, err := json.Marshal(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	jm, err := routing.NewJobManager(storePath, config.JobsConfig{MaxConcurrent: 1, MaxQueued: &limit, MaxQueuedPerUser: &limit}, ch.bus, nil, func(routing.LoopTarget) (routing.JobRunner, error) {
+		t.Fatal("runner resolved while full")
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jm.SetInboundPreparer(ch.PrepareInboundAudio)
+	if err := jm.Submit(ctx, routing.LoopTarget{Workspace: workspace}, msg); err != routing.ErrQueueFull {
+		t.Fatalf("full audio admission: %v", err)
+	}
+	if len(msg.Media) != 1 || msg.Media[0] != "https://offline.invalid/voice.ogg" {
+		t.Fatalf("attachment lifetime lost: %+v", msg)
+	}
+}
+
+type rejectAudioTranscriber struct{ t *testing.T }
+
+func (r *rejectAudioTranscriber) IsAvailable() bool { return true }
+func (r *rejectAudioTranscriber) Transcribe(context.Context, string) (*voice.TranscriptionResponse, error) {
+	r.t.Fatal("transcription before admission")
+	return nil, nil
+}
+
+type successfulAudioTranscriber struct{ path string }
+
+func (r *successfulAudioTranscriber) IsAvailable() bool { return true }
+func (r *successfulAudioTranscriber) Transcribe(_ context.Context, path string) (*voice.TranscriptionResponse, error) {
+	r.path = path
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	return &voice.TranscriptionResponse{Text: "offline transcript"}, nil
+}
+func TestDiscordDeferredAudioTranscribesStagedFile(t *testing.T) {
+	ch := newTestDiscordChannel()
+	defer ch.bus.Close()
+	file := filepath.Join(t.TempDir(), "voice.bin")
+	if err := os.WriteFile(file, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	transcriber := &successfulAudioTranscriber{}
+	ch.transcriber = transcriber
+	encoded, _ := json.Marshal([]string{file})
+	msg := bus.InboundMessage{Channel: "discord", Media: []string{file}, Metadata: map[string]string{"deferred_audio": "true", "deferred_audio_sources": string(encoded)}}
+	if err := ch.PrepareInboundAudio(context.Background(), &msg); err != nil {
+		t.Fatal(err)
+	}
+	if transcriber.path != file || !strings.Contains(msg.Content, "offline transcript") {
+		t.Fatalf("transcription lost: %+v", msg)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal("staged attachment removed before runner")
 	}
 }

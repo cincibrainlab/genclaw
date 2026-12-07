@@ -2,6 +2,7 @@ package routing
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,6 +41,13 @@ func prepareInboundMedia(ctx context.Context, workspace string, msg *bus.Inbound
 		return fmt.Errorf("create inbound media staging dir: %w", err)
 	}
 
+	var audioSources []string
+	if raw := msg.Metadata["deferred_audio_sources"]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), &audioSources); err != nil {
+			return fmt.Errorf("invalid deferred audio metadata: %w", err)
+		}
+	}
+	stagedAudio := []string{}
 	seenNames := map[string]int{}
 	stagedPaths := make([]string, 0, len(msg.Media))
 	stagedLines := make([]string, 0, len(msg.Media))
@@ -82,6 +90,12 @@ func prepareInboundMedia(ctx context.Context, workspace string, msg *bus.Inbound
 		}
 		relPath = filepath.ToSlash(relPath)
 
+		for _, sourceAudio := range audioSources {
+			if sourceAudio == source {
+				stagedAudio = append(stagedAudio, destPath)
+				break
+			}
+		}
 		stagedPaths = append(stagedPaths, destPath)
 		stagedLines = append(stagedLines, fmt.Sprintf("- %s -> %s", filename, relPath))
 	}
@@ -92,6 +106,15 @@ func prepareInboundMedia(ctx context.Context, workspace string, msg *bus.Inbound
 		return fmt.Errorf("failed to stage inbound attachments: %w", firstErr)
 	}
 
+	if len(audioSources) > 0 {
+		encoded, _ := json.Marshal(stagedAudio)
+		metadata := make(map[string]string, len(msg.Metadata))
+		for key, value := range msg.Metadata {
+			metadata[key] = value
+		}
+		metadata["deferred_audio_sources"] = string(encoded)
+		msg.Metadata = metadata
+	}
 	if len(stagedLines) > 0 {
 		msg.Content = appendInboundContent(msg.Content, "Attachments staged locally and available to tools:\n"+strings.Join(stagedLines, "\n"))
 		msg.Media = stagedPaths

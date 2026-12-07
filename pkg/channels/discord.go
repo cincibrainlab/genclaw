@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -46,15 +47,22 @@ type inboundMessageFingerprint struct {
 	seenAt      time.Time
 }
 
+type audioTranscriber interface {
+	IsAvailable() bool
+	Transcribe(context.Context, string) (*voice.TranscriptionResponse, error)
+}
+
 type DiscordChannel struct {
 	*BaseChannel
-	session     *discordgo.Session
-	config      config.DiscordConfig
-	transcriber *voice.GroqTranscriber
-	ctx         context.Context
-	botUserID   string
-	botRoleMu   sync.Mutex
-	botRoleIDs  map[string]bool // managed role IDs discovered lazily per guild
+	session              *discordgo.Session
+	config               config.DiscordConfig
+	transcriber          audioTranscriber
+	deferredAudio        bool
+	downloadAttachmentFn func(string, string) string
+	ctx                  context.Context
+	botUserID            string
+	botRoleMu            sync.Mutex
+	botRoleIDs           map[string]bool // managed role IDs discovered lazily per guild
 
 	typingMu              sync.Mutex
 	typing                map[string]*typingState
@@ -999,6 +1007,7 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 	}
 	mediaPaths := make([]string, 0, len(m.Attachments))
 	localFiles := make([]string, 0, len(m.Attachments))
+	deferredAudioSources := []string{}
 
 	// 确保临时文件在函数返回时被清理
 	defer func() {
@@ -1015,6 +1024,12 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 	for _, attachment := range m.Attachments {
 		isAudio := utils.IsAudioFile(attachment.Filename, attachment.ContentType)
 
+		if isAudio && c.deferredAudio {
+			deferredAudioSources = append(deferredAudioSources, attachment.URL)
+			mediaPaths = append(mediaPaths, attachment.URL)
+			content = appendContent(content, fmt.Sprintf("[audio: %s]", attachment.Filename))
+			continue
+		}
 		if isAudio {
 			localPath := c.downloadAttachment(attachment.URL, attachment.Filename)
 			if localPath != "" {
@@ -1092,6 +1107,7 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 	}
 
 	metadata := map[string]string{
+		"deferred_audio":     fmt.Sprintf("%t", c.deferredAudio),
 		"message_id":         m.ID,
 		"user_id":            senderID,
 		"username":           m.Author.Username,
@@ -1111,10 +1127,47 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 		metadata["reply_author_id"] = strings.TrimSpace(m.ReferencedMessage.Author.ID)
 	}
 
+	if len(deferredAudioSources) > 0 {
+		encoded, _ := json.Marshal(deferredAudioSources)
+		metadata["deferred_audio_sources"] = string(encoded)
+	}
 	c.HandleMessage(senderID, m.ChannelID, content, mediaPaths, metadata)
 }
 
+func (c *DiscordChannel) SetDeferredAudio(enabled bool) { c.deferredAudio = enabled }
+
+func (c *DiscordChannel) PrepareInboundAudio(ctx context.Context, msg *bus.InboundMessage) error {
+	if msg.Channel != "discord" || msg.Metadata["deferred_audio"] != "true" || msg.Metadata["deferred_audio_sources"] == "" {
+		return nil
+	}
+	var audioFiles []string
+	if err := json.Unmarshal([]byte(msg.Metadata["deferred_audio_sources"]), &audioFiles); err != nil {
+		return fmt.Errorf("invalid deferred audio metadata: %w", err)
+	}
+	for _, file := range audioFiles {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		text := fmt.Sprintf("[audio: %s]", filepath.Base(file))
+		if c.transcriber != nil && c.transcriber.IsAvailable() {
+			transcriptionCtx, cancel := context.WithTimeout(ctx, transcriptionTimeout)
+			result, err := c.transcriber.Transcribe(transcriptionCtx, file)
+			cancel()
+			if err != nil {
+				text = fmt.Sprintf("[audio: %s (transcription failed)]", filepath.Base(file))
+			} else {
+				text = fmt.Sprintf("[audio transcription: %s]", result.Text)
+			}
+		}
+		msg.Content = appendContent(msg.Content, text)
+	}
+	return ctx.Err()
+}
+
 func (c *DiscordChannel) downloadAttachment(url, filename string) string {
+	if c.downloadAttachmentFn != nil {
+		return c.downloadAttachmentFn(url, filename)
+	}
 	return utils.DownloadFile(url, filename, utils.DownloadOptions{
 		LoggerPrefix: "discord",
 	})

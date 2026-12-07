@@ -3,6 +3,7 @@ package routing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
+
+var ErrQueueFull = errors.New("background job queue is full; wait or cancel a queued job and retry")
 
 type JobState string
 
@@ -226,10 +229,14 @@ type JobManager struct {
 	store               *jobStore
 	semaphore           chan struct{}
 	allowBTWDuringWrite bool
+	maxQueued           *int
+	maxQueuedPerUser    *int
 
-	mu      sync.Mutex
-	active  map[string]*targetActiveJobs
-	counter uint64
+	mu              sync.Mutex
+	active          map[string]*targetActiveJobs
+	counter         uint64
+	recoveryStarted bool
+	prepareInbound  func(context.Context, *bus.InboundMessage) error
 }
 
 type parsedJobRequest struct {
@@ -247,6 +254,9 @@ func formatShortJobRef(n uint64) string {
 }
 
 func NewJobManager(storePath string, cfg config.JobsConfig, msgBus *bus.MessageBus, progress ProgressMessenger, resolve handlerResolverFunc) (*JobManager, error) {
+	if err := config.ValidateJobsConfig(cfg); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(storePath) == "" {
 		return nil, fmt.Errorf("job store path is required")
 	}
@@ -266,6 +276,8 @@ func NewJobManager(storePath string, cfg config.JobsConfig, msgBus *bus.MessageB
 		return nil, err
 	}
 	jm := &JobManager{
+		maxQueued:           cfg.MaxQueued,
+		maxQueuedPerUser:    cfg.MaxQueuedPerUser,
 		bus:                 msgBus,
 		progress:            progress,
 		resolve:             resolve,
@@ -285,6 +297,40 @@ func NewJobManager(storePath string, cfg config.JobsConfig, msgBus *bus.MessageB
 		return nil, err
 	}
 	return jm, nil
+}
+
+func (jm *JobManager) SetInboundPreparer(prepare func(context.Context, *bus.InboundMessage) error) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	jm.prepareInbound = prepare
+}
+
+func (jm *JobManager) Start(ctx context.Context) {
+	jm.mu.Lock()
+	if jm.recoveryStarted {
+		jm.mu.Unlock()
+		return
+	}
+	jm.recoveryStarted = true
+	var recovered []*activeJob
+	for _, set := range jm.active {
+		if set.write == nil {
+			if job := set.popQueuedWrite(); job != nil {
+				set.write = job
+				recovered = append(recovered, job)
+			}
+		}
+		for _, job := range set.snapshotAll() {
+			if job.record.State == JobStateQueued {
+				job.cancel()
+				job.ctx, job.cancel = context.WithCancel(ctx)
+			}
+		}
+	}
+	jm.mu.Unlock()
+	for _, job := range recovered {
+		go jm.runJob(job.ctx, job.target, job.msg, job)
+	}
 }
 
 func (jm *JobManager) SetSideLaneResolver(resolve handlerResolverFunc) {
@@ -316,6 +362,10 @@ func (jm *JobManager) resolveForClass(class JobClass, target LoopTarget) (JobRun
 	return jm.resolve(target)
 }
 
+func (jm *JobManager) admissionEnabled() bool {
+	return jm.maxQueued != nil || jm.maxQueuedPerUser != nil
+}
+
 func (jm *JobManager) Submit(ctx context.Context, target LoopTarget, msg bus.InboundMessage) error {
 	target = target.normalized()
 	targetKey := target.key()
@@ -329,6 +379,29 @@ func (jm *JobManager) Submit(ctx context.Context, target LoopTarget, msg bus.Inb
 	if control.Kind != jobControlNone && (control.Directed || replyTargetsTrackedJob(knownJobs, msg.Metadata["reply_message_id"])) {
 		jm.mu.Unlock()
 		return jm.handleControl(ctx, msg, targetKey, knownJobs, control)
+	}
+	if jm.admissionEnabled() {
+		if strings.TrimSpace(msg.SenderID) == "" {
+			jm.mu.Unlock()
+			return fmt.Errorf("verified sender identity is required for queue admission")
+		}
+		queued, userQueued := 0, 0
+		for _, set := range jm.active {
+			for _, job := range set.snapshotAll() {
+				record := job.snapshot()
+				if record.State != JobStateQueued {
+					continue
+				}
+				queued++
+				if record.Message.Channel == msg.Channel && record.Message.SenderID == msg.SenderID {
+					userQueued++
+				}
+			}
+		}
+		if (jm.maxQueued != nil && queued >= *jm.maxQueued) || (jm.maxQueuedPerUser != nil && userQueued >= *jm.maxQueuedPerUser) {
+			jm.mu.Unlock()
+			return ErrQueueFull
+		}
 	}
 	if activeSet == nil {
 		activeSet = &targetActiveJobs{}
@@ -945,7 +1018,22 @@ func (jm *JobManager) runJob(ctx context.Context, target LoopTarget, msg bus.Inb
 	}
 
 	progress.update(JobStateRunning, "preparing_context", "Preparing context")
+	if jm.admissionEnabled() {
+		if err := prepareInboundMedia(ctx, target.Workspace, &msg); err != nil {
+			progress.complete(JobStateFailed, "failed", "Failed to stage inbound media", err)
+			return
+		}
+	}
 
+	jm.mu.Lock()
+	prepare := jm.prepareInbound
+	jm.mu.Unlock()
+	if prepare != nil {
+		if err := prepare(ctx, &msg); err != nil {
+			progress.complete(JobStateFailed, "failed", "Failed to prepare inbound message", err)
+			return
+		}
+	}
 	handler, err := jm.resolveForClass(jobClass, target)
 	if err != nil {
 		progress.complete(JobStateFailed, "failed", "Failed to start", err)

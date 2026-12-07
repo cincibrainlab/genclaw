@@ -262,6 +262,8 @@ type GatewayConfig struct {
 }
 
 type JobsConfig struct {
+	MaxQueued             *int `json:"max_queued,omitempty" env:"PICOCLAW_JOBS_MAX_QUEUED"`
+	MaxQueuedPerUser      *int `json:"max_queued_per_user,omitempty" env:"PICOCLAW_JOBS_MAX_QUEUED_PER_USER"`
 	Enabled               bool `json:"enabled" env:"PICOCLAW_JOBS_ENABLED"`
 	MaxConcurrent         int  `json:"max_concurrent" env:"PICOCLAW_JOBS_MAX_CONCURRENT"`
 	ProgressUpdateSeconds int  `json:"progress_update_seconds" env:"PICOCLAW_JOBS_PROGRESS_UPDATE_SECONDS"`
@@ -270,6 +272,15 @@ type JobsConfig struct {
 	// AllowReadOnlyDuringWrite is a legacy compatibility alias for the old
 	// external_readonly lane. New code should use AllowBTWDuringWrite.
 	AllowReadOnlyDuringWrite bool `json:"-" env:"PICOCLAW_JOBS_ALLOW_READ_ONLY_DURING_WRITE"`
+}
+
+func ValidateJobsConfig(jobs JobsConfig) error {
+	for name, value := range map[string]*int{"max_queued": jobs.MaxQueued, "max_queued_per_user": jobs.MaxQueuedPerUser} {
+		if value != nil && *value <= 0 {
+			return fmt.Errorf("jobs.%s must be positive", name)
+		}
+	}
+	return nil
 }
 
 type BraveConfig struct {
@@ -546,6 +557,9 @@ func normalizeJobsConfig(jobs *JobsConfig, rawConfig []byte) error {
 		jobs.AllowReadOnlyDuringWrite = value
 	}
 
+	if err := ValidateJobsConfig(*jobs); err != nil {
+		return err
+	}
 	if jobs.AllowBTWDuringWrite != jobs.AllowReadOnlyDuringWrite {
 		jobs.AllowReadOnlyDuringWrite = jobs.AllowBTWDuringWrite
 	}
