@@ -1979,16 +1979,18 @@ http://localhost:4142</code></pre>
         <p>Give each project its own chat room. Routing maps a Discord or Telegram channel to a specific data folder so the agent only sees that project's files &mdash; while still having access to your shared personality, skills, and memory from <code>~/sciclaw</code>.</p>
 
         <div class="callout" style="background:#f0f7ff;border-left:4px solid #3b82f6;padding:0.8em 1em;margin:1em 0;border-radius:4px;">
-          <strong>Mention to activate.</strong> In routed channels the bot stays quiet unless someone <code>@mention</code>s it, so collaborators can discuss freely without triggering responses. DMs always work without a mention.
+          <strong>Mention to activate.</strong> In routed channels the bot stays quiet unless someone <code>@mention</code>s it, so collaborators can discuss freely without triggering responses. DMs always work without a mention. This is the default for each room; the add wizard's review step has a <strong>Require @mention</strong> choice (Space toggles it), and <strong>[n]</strong> changes it for an existing mapping.
         </div>
 
         <p><strong>Recommended: do this in the app (no commands needed)</strong></p>
         <ol>
           <li>Run <code>sciclaw app</code> and open the <strong>Routing</strong> tab.</li>
-          <li>Press <strong>[a]</strong> to add a mapping and follow the wizard (room, folder, allowed users, label).</li>
-          <li>Press <strong>[t]</strong> to enable routing, then <strong>[R]</strong> to apply changes live.</li>
+          <li>Press <strong>[a]</strong> to add a mapping and follow the wizard (room, folder, allowed users, label, and whether <code>@mention</code> is required).</li>
+          <li>Press <strong>[t]</strong> to enable routing, then <strong>[R]</strong> to apply changes live; <strong>[l]</strong> reloads the list from disk.</li>
           <li>For privacy-sensitive rooms, press <strong>[m]</strong> and set AI mode to <strong>PHI (local)</strong>.</li>
         </ol>
+
+        <p>Editing another field, such as the folder with <strong>[f]</strong>, keeps the existing mention setting. <code>sciclaw routing list</code> shows each mapping's effective <code>require_mention</code> value.</p>
 
         <p><strong>Advanced CLI (automation only)</strong></p>
         <pre><code><span class="hl-cmd">sciclaw</span> routing add \
