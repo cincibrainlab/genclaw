@@ -5,9 +5,12 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type logsMsg struct{ content string }
@@ -16,6 +19,7 @@ type serviceActionMsg struct {
 	ok          bool
 	normalized  bool
 	output      string
+	logs        string
 	duration    time.Duration
 	statusKnown bool
 	installed   bool
@@ -33,6 +37,7 @@ type AgentModel struct {
 	actionStart   time.Time
 	lastAction    serviceActionMsg
 	lastActionAt  time.Time
+	failedLaunch  string
 	successStreak int
 }
 
@@ -76,13 +81,26 @@ func (m AgentModel) Update(msg tea.KeyMsg, snap *VMSnapshot) (AgentModel, tea.Cm
 	return m, cmd
 }
 
+func sanitizeServiceText(text string) string {
+	return strings.Map(func(char rune) rune {
+		if unicode.IsControl(char) && char != '\n' && char != '\t' {
+			return -1
+		}
+		return char
+	}, ansi.Strip(text))
+}
+
 func (m *AgentModel) HandleLogsMsg(msg logsMsg) {
+	msg.content = sanitizeServiceText(msg.content)
 	m.logsContent = msg.content
 	m.logsLoaded = true
 	m.logsViewport.SetContent(msg.content)
+	m.logsViewport.GotoBottom()
 }
 
 func (m *AgentModel) HandleServiceAction(msg serviceActionMsg) {
+	msg.output = sanitizeServiceText(msg.output)
+	msg.logs = sanitizeServiceText(msg.logs)
 	m.actionBusy = false
 	m.actionName = ""
 	m.actionStart = time.Time{}
@@ -113,9 +131,26 @@ func (m *AgentModel) HandleServiceAction(msg serviceActionMsg) {
 	if strings.TrimSpace(msg.output) != "" {
 		content += "\n\n" + strings.TrimSpace(msg.output)
 	}
+	switch msg.action {
+	case "start", "restart", "refresh":
+		if !msg.ok {
+			status := "Observed status: unknown"
+			if msg.statusKnown {
+				status = fmt.Sprintf("Observed status: installed=%s running=%s", yesNoPlain(msg.installed), yesNoPlain(msg.running))
+			}
+			commandLine, _, _ := strings.Cut(strings.TrimSpace(msg.output), "\n")
+			m.failedLaunch = header + "\n" + status + "\n" + commandLine
+		} else if msg.statusKnown && msg.running {
+			m.failedLaunch = ""
+		}
+	}
+	if msg.logs != "" {
+		content += "\n\nRECENT HISTORICAL LOGS (may predate this attempt):\n" + msg.logs
+	}
 	m.logsContent = content
 	m.logsLoaded = true
 	m.logsViewport.SetContent(content)
+	m.logsViewport.GotoBottom()
 }
 
 func (m *AgentModel) HandleResize(width, height int) {
@@ -221,6 +256,9 @@ func (m AgentModel) renderServicePanel(snap *VMSnapshot, w int) string {
 		}
 	}
 
+	if m.failedLaunch != "" {
+		lines = append(lines, "", lipgloss.NewStyle().MaxWidth(w-4).MaxHeight(3).Render(m.failedLaunch))
+	}
 	content := strings.Join(lines, "\n")
 	panel := stylePanel.Width(w).Render(content)
 	title := stylePanelTitle.Render("Gateway Service")
@@ -233,7 +271,7 @@ func (m AgentModel) renderLogsPanel(w int) string {
 		content = styleDim.Render("  Press [l] to load recent logs.")
 	}
 	panel := stylePanel.Width(w).Render(content)
-	title := stylePanelTitle.Render("Recent Activity")
+	title := stylePanelTitle.Render("Recent historical logs (may predate this attempt)")
 	return placePanelTitle(panel, title)
 }
 
@@ -278,6 +316,10 @@ func serviceAction(exec Executor, action string) tea.Cmd {
 			ok = true
 			normalized = true
 		}
+		launchAction := action == "start" || action == "restart" || action == "refresh"
+		if launchAction && statusKnown && !running {
+			ok = false
+		}
 
 		statusLine := ""
 		if statusKnown {
@@ -288,12 +330,17 @@ func serviceAction(exec Executor, action string) tea.Cmd {
 		if statusLine != "" {
 			out = strings.TrimSpace(out) + "\n\n" + statusLine
 		}
+		var logs string
+		if launchAction && !ok {
+			logs = fetchLogs(exec)().(logsMsg).content
+		}
 
 		return serviceActionMsg{
 			action:      action,
 			ok:          ok,
 			normalized:  normalized,
 			output:      strings.TrimSpace(out),
+			logs:        logs,
 			duration:    time.Since(started),
 			statusKnown: statusKnown,
 			installed:   installed,
