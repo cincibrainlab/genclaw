@@ -2,6 +2,7 @@ package logger
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -71,11 +72,15 @@ func EnableFileLogging(filePath string) error {
 	mu.Lock()
 	defer mu.Unlock()
 
-	file, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	file, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
 		return fmt.Errorf("failed to open log file: %w", err)
 	}
 
+	if err := file.Chmod(0600); err != nil {
+		file.Close()
+		return fmt.Errorf("failed to secure log file: %w", err)
+	}
 	if logger.file != nil {
 		logger.file.Close()
 	}
@@ -97,7 +102,7 @@ func DisableFileLogging() {
 }
 
 func logMessage(level LogLevel, component string, message string, fields map[string]interface{}) {
-	if level < currentLevel {
+	if level < GetLevel() {
 		return
 	}
 
@@ -116,12 +121,17 @@ func logMessage(level LogLevel, component string, message string, fields map[str
 		}
 	}
 
+	mu.Lock()
 	if logger.file != nil {
 		jsonData, err := json.Marshal(entry)
 		if err == nil {
-			logger.file.WriteString(string(jsonData) + "\n")
+			err = logger.writeFile(append(jsonData, '\n'))
+		}
+		if err != nil {
+			log.Println("File logging failed; console logging remains active")
 		}
 	}
+	mu.Unlock()
 
 	var fieldStr string
 	if len(fields) > 0 {
@@ -236,4 +246,37 @@ func FatalF(message string, fields map[string]interface{}) {
 
 func FatalCF(component string, message string, fields map[string]interface{}) {
 	logMessage(FATAL, component, message, fields)
+}
+
+const maxLogFileBytes = 10_000_000
+
+func (l *Logger) writeFile(record []byte) error {
+	if len(record) > maxLogFileBytes {
+		return errors.New("log record exceeds file size limit")
+	}
+	info, err := l.file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size()+int64(len(record)) > maxLogFileBytes {
+		path := l.file.Name()
+		if err := os.Remove(path + ".2"); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Rename(path+".1", path+".2"); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Rename(path, path+".1"); err != nil {
+			return err
+		}
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			_ = os.Rename(path+".1", path)
+			return err
+		}
+		l.file.Close()
+		l.file = file
+	}
+	_, err = l.file.Write(record)
+	return err
 }
