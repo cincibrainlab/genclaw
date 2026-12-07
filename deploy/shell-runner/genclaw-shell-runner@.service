@@ -1,0 +1,22 @@
+[Unit]
+Description=GenClaw isolated shell job
+
+[Service]
+ExecStart=/usr/local/bin/genclaw-shell-runner
+User=genclaw-runner
+Group=genclaw-runner
+SupplementaryGroups=genclaw-workspaces
+Environment=GENCLAW_EXEC_SANDBOX_ROOT=/workspaces
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/workspaces
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+TasksMax=64
+RuntimeMaxSec=6min
+UMask=0007
