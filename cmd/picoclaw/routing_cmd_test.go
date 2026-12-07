@@ -1,13 +1,97 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 )
+
+func TestRoutingAddCmd_RejectsMissingValues(t *testing.T) {
+	if os.Getenv("SCICLAW_TEST_ROUTING_PROCESS") == "1" {
+		for index, arg := range os.Args {
+			if arg == "--" {
+				os.Args = append([]string{"sciclaw"}, os.Args[index+1:]...)
+				routingCmd()
+				os.Exit(0)
+			}
+		}
+		t.Fatal("missing subprocess arguments")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--workspace", "--allow", "--label", "--mode", "--local-backend", "--local-model", "--local-preset", "--channel", "--chat-id"} {
+		for _, nextOption := range []bool{false, true} {
+			for _, markerExists := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/next-option=%t/marker=%t", flag, nextOption, markerExists), func(t *testing.T) {
+					home := t.TempDir()
+					t.Setenv("HOME", home)
+					cfg := config.DefaultConfig()
+					cfg.Routing.Mappings = []config.RoutingMapping{{
+						Channel: "discord", ChatID: "123", Workspace: t.TempDir(),
+						AllowedSenders: config.FlexibleStringSlice{"111"}, Label: "original",
+					}}
+					path := getConfigPath()
+					if err := config.SaveConfig(path, cfg); err != nil {
+						t.Fatal(err)
+					}
+					before, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					marker := routingReloadTriggerPath()
+					stamp := time.Unix(1234567890, 0)
+					if markerExists {
+						if err := os.WriteFile(marker, []byte("unchanged"), 0600); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Chtimes(marker, stamp, stamp); err != nil {
+							t.Fatal(err)
+						}
+					}
+					args := []string{"-test.run=^TestRoutingAddCmd_RejectsMissingValues$", "--", "routing", "add", "--channel", "discord", "--chat-id", "123", "--no-mention", flag}
+					if nextOption {
+						args = append(args, "--require-mention")
+					}
+					command := exec.Command(executable, args...)
+					command.Env = append(os.Environ(), "SCICLAW_TEST_ROUTING_PROCESS=1")
+					output, err := command.CombinedOutput()
+					if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+						t.Errorf("exit = %v, want status 1; output: %s", err, output)
+					}
+					if !strings.Contains(string(output), "Error: "+flag+" requires a value") {
+						t.Errorf("missing value diagnostic absent: %s", output)
+					}
+					after, err := os.ReadFile(path)
+					if err != nil || !bytes.Equal(before, after) {
+						t.Errorf("config changed or unreadable: %v", err)
+					}
+					if markerExists {
+						contents, err := os.ReadFile(marker)
+						if err != nil || string(contents) != "unchanged" {
+							t.Errorf("reload marker changed: %q, %v", contents, err)
+						}
+						info, err := os.Stat(marker)
+						if err != nil || !info.ModTime().Equal(stamp) {
+							t.Errorf("reload marker timestamp changed: %v", err)
+						}
+					} else if _, err := os.Stat(marker); !os.IsNotExist(err) {
+						t.Errorf("reload marker created: %v", err)
+					}
+				})
+			}
+		}
+	}
+}
 
 func TestRoutingAddCmd_PreservesUnspecifiedFields(t *testing.T) {
 	home := t.TempDir()
@@ -60,6 +144,19 @@ func TestRoutingAddCmd_PreservesUnspecifiedFields(t *testing.T) {
 	}
 	if len(m.AllowedSenders) != 1 || m.AllowedSenders[0] != "111" {
 		t.Fatalf("workspace update changed allowed_senders: %#v", m.AllowedSenders)
+	}
+
+	os.Args = []string{"sciclaw", "routing", "add", "--channel", "discord", "--chat-id", "123", "--label", ""}
+	if !captureRoutingAdd(t) {
+		t.Fatal("explicit empty label rejected")
+	}
+	cleared, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Label = ""
+	if !reflect.DeepEqual(cleared.Routing.Mappings, []config.RoutingMapping{m}) {
+		t.Fatalf("empty label update changed unrelated fields: %#v", cleared.Routing.Mappings)
 	}
 }
 

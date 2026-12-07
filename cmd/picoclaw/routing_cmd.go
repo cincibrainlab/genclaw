@@ -160,6 +160,13 @@ func routingAddCmd() bool {
 	args := os.Args[3:]
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--channel", "--chat-id", "--workspace", "--allow", "--label", "--mode", "--local-backend", "--local-model", "--local-preset":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+				fmt.Printf("Error: %s requires a value\n", args[i])
+				return false
+			}
+		}
+		switch args[i] {
 		case "--channel":
 			if i+1 < len(args) {
 				channel = args[i+1]
