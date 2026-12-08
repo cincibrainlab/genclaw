@@ -87,8 +87,8 @@ type workspaceReadProvider struct {
 
 func (*workspaceReadProvider) GetDefaultModel() string { return "fixture" }
 
-func (p *workspaceReadProvider) Chat(_ context.Context, messages []providers.Message, definitions []providers.ToolDefinition, _ string, _ map[string]any) (*providers.LLMResponse, error) {
-	if len(definitions) != 1 || definitions[0].Function.Name != workspaceReadTool {
+func (p *workspaceReadProvider) Chat(_ context.Context, messages []providers.Message, definitions []providers.ToolDefinition, _ string, options map[string]any) (*providers.LLMResponse, error) {
+	if len(definitions) != 1 || definitions[0].Function.Name != workspaceReadTool || options[providers.OptionDisableHostedTools] != true {
 		return nil, errors.New("scope allowed an unexpected tool")
 	}
 	p.calls++

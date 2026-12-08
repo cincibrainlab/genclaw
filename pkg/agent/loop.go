@@ -1506,6 +1506,9 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 			"max_tokens":  maxTokens,
 			"temperature": 0.7,
 		}
+		if al.protected {
+			llmOpts[providers.OptionDisableHostedTools] = true
+		}
 		if al.reasoningEffort != "" && openAIFamilyModel(al.model) {
 			llmOpts["reasoning_effort"] = al.reasoningEffort
 		}
