@@ -342,6 +342,12 @@ func buildCodexParams(messages []Message, tools []ToolDefinition, model string, 
 
 	if len(tools) > 0 {
 		params.Tools = translateToolsForCodex(tools)
+		disableHostedTools, _ := options[OptionDisableHostedTools].(bool)
+		if !disableHostedTools {
+			params.Tools = append(params.Tools, responses.ToolUnionParam{
+				OfImageGeneration: &responses.ToolImageGenerationParam{},
+			})
+		}
 	}
 
 	return params
@@ -389,13 +395,6 @@ func translateToolsForCodex(tools []ToolDefinition) []responses.ToolUnionParam {
 		}
 		result = append(result, responses.ToolUnionParam{OfFunction: &ft})
 	}
-	// Hosted Responses image tool. Microtested against chatgpt.com Codex backend
-	// with gpt-5.5 OAuth: the model emits image_generation_call items when asked
-	// to generate an image. Keep this ahead of function tools so the model can
-	// choose it without a local generate_image function.
-	result = append(result, responses.ToolUnionParam{
-		OfImageGeneration: &responses.ToolImageGenerationParam{},
-	})
 	return result
 }
 

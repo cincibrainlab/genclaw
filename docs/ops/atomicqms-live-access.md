@@ -15,10 +15,9 @@ AtomicQMS repository ID as `workspace_id`. A timeout, denial, or changed
 binding stops the operation or send. The gateway makes these requests when
 needed and runs no access polling loop.
 
-Protected turns use the current message only. Workspace files, conversation
-history, and tools require a verified local workspace binding before they can
-be used. A revocation stops pending output, including the remaining parts of
-a reply. Messages delivered before the revocation stay in Fluxer.
+Protected turns use the current message only by default. A revocation stops
+pending output, including the remaining parts of a reply. Messages delivered
+before the revocation stay in Fluxer.
 
 This slice is response-only: local tools (including file-based word counting),
 shared prompts, stored artifacts, archive recall, background hooks and native
@@ -26,6 +25,22 @@ Claude execution bridges are disabled. The only protected slash command is
 `/resync`. Typing is disabled. Protected turns do not load or save conversation history. Inbound
 media is checked before download and transcription; outbound local-file
 attachments remain blocked pending an explicit filesystem binding.
+
+The local acceptance fixture can enable `GENCLAW_WORKSPACE_FILE_READS=1`
+to expose one text-read tool. The model supplies only a repository-relative
+path. GenClaw sends it with the authenticated sender, guild, channel, and
+pinned repository ID to `POST /v1/read-file` on the same verifier socket.
+A successful JSON response contains the same `workspace_id` and a `text`
+field limited to 16 KiB. GenClaw checks access both before the read and
+before the result reaches the provider. It keeps local filesystem tools and
+conversation history disabled.
+
+Enable the read option only with the Stack workspace-text verifier and a
+compatible AtomicQMS build. The verifier binds the read to the channel's
+repository ID and requests the file with the sender's credential. GenClaw
+needs only the verifier socket. The credential socket and key belong to the
+broker and verifier. Keep this text reader disabled on deployed gateways
+until their trust boundary and inference path are verified.
 
 Ordinary queued jobs carry the original gateway identity into scoped progress
 and final replies. This identity is deliberately omitted from persisted JSON;
@@ -46,9 +61,9 @@ last successful refresh in this process. Each delivery attempt rechecks the
 view. A changed view withholds the stale result. Registration and invocation
 require Fluxer's bot slash-command support.
 
-The Stack verifier needs a trusted lookup for each sender's verified
-AtomicQMS account and OAuth credential. The socket grants no repository
-write access and sends no token to GenClaw. Stack #12 owns the credential
-bridge. Its local personal-DM prototype does not provide a shared-channel
-credential source. Route snapshots also expire, so an event-only service needs
-an on-demand refresh path before enabling the gate.
+The Stack #12 shared-channel broker supplies the verified account and OAuth
+credential to the verifier. A missing or unusable link fails closed. Ordinary
+channel turns produce no reply in that case, and a supported `/resync` command
+uses its generic ephemeral failure message. Account linking belongs in the
+private sign-in flow. Route snapshots expire and use the verifier's on-demand
+refresh path.
