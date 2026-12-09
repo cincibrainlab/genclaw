@@ -2,9 +2,9 @@ package tools
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -50,7 +50,13 @@ func TestShellRunnerSendsOnlyTrustedWorkspaceAndCommand(t *testing.T) {
 		_ = json.NewEncoder(conn).Encode(shellJobResult{Output: "fixture reply"})
 	}()
 
-	result := tool.Execute(context.Background(), map[string]any{"command": "printf fixture", "workspace": "/other"})
+	var logs bytes.Buffer
+	writer := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(writer) })
+	registry := NewToolRegistry()
+	registry.Register(tool)
+	result := registry.Execute(t.Context(), tool.Name(), map[string]any{"command": "printf fixture", "workspace": "/other"})
 	if result.IsError || result.ForLLM != "fixture reply" {
 		t.Fatalf("unexpected runner result: %+v", result)
 	}
@@ -62,9 +68,18 @@ func TestShellRunnerSendsOnlyTrustedWorkspaceAndCommand(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	result = tool.Execute(context.Background(), map[string]any{"command": "printf fallback-forbidden"})
+	result = registry.Execute(t.Context(), tool.Name(), map[string]any{"command": "printf fallback-forbidden"})
 	if !result.IsError || strings.Contains(result.ForLLM, "fallback-forbidden") {
 		t.Fatalf("missing runner did not fail closed: %+v", result)
+	}
+	logged := logs.String()
+	if !strings.Contains(logged, "Tool execution failed") {
+		t.Fatal("operational log did not record runner failure")
+	}
+	for _, sensitive := range []string{"printf", "fixture reply", workspace, socket, result.ForLLM} {
+		if strings.Contains(logged, sensitive) {
+			t.Fatal("operational log included runner command, output, or a filesystem path")
+		}
 	}
 }
 
