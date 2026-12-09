@@ -41,6 +41,9 @@ func NewDispatcher(messageBus *bus.MessageBus, resolver *Resolver, pool *AgentLo
 }
 
 func (d *Dispatcher) Run(ctx context.Context) error {
+	if jobs := d.getJobManager(); jobs != nil {
+		jobs.Start(ctx)
+	}
 	for {
 		msg, ok := d.bus.ConsumeInbound(ctx)
 		if !ok {
@@ -63,6 +66,7 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 			Runtime:   decision.Runtime,
 		}
 		if err := d.enqueueDispatch(ctx, dispatchTask{target: target, decision: decision, msg: routed}); err != nil {
+			d.sendJobSubmitError(ctx, msg, err)
 			logger.ErrorCF("routing", "dispatch_enqueue_failed", map[string]interface{}{
 				"channel":   msg.Channel,
 				"chat_id":   msg.ChatID,
@@ -105,6 +109,9 @@ func (d *Dispatcher) getJobManager() *JobManager {
 }
 
 func (d *Dispatcher) enqueueDispatch(ctx context.Context, task dispatchTask) error {
+	if jobs := d.getJobManager(); jobs != nil && jobs.admissionEnabled() && jobs.ShouldHandleChannel(task.msg.Channel) {
+		return jobs.Submit(ctx, task.target, task.msg)
+	}
 	lane := d.getOrCreateLane(ctx, task.target.key())
 	select {
 	case lane.tasks <- task:
@@ -146,6 +153,12 @@ func (d *Dispatcher) runDispatchLane(ctx context.Context, key string, lane *disp
 
 func (d *Dispatcher) dispatchResolved(ctx context.Context, task dispatchTask) {
 	msg := task.msg
+	if jobs := d.getJobManager(); jobs != nil && jobs.admissionEnabled() && jobs.ShouldHandleChannel(msg.Channel) {
+		if err := jobs.Submit(ctx, task.target, msg); err != nil {
+			d.sendJobSubmitError(ctx, msg, err)
+		}
+		return
+	}
 	if err := prepareInboundMedia(ctx, task.target.Workspace, &msg); err != nil {
 		logger.ErrorCF("routing", "inbound_media_stage_failed", map[string]interface{}{
 			"channel":   msg.Channel,

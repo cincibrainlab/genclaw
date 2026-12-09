@@ -1785,6 +1785,16 @@ func gatewayCmd() {
 			fmt.Println("✓ Discord background jobs enabled")
 		}
 	}
+	if jobManager != nil {
+		if cfg.Jobs.MaxQueued != nil || cfg.Jobs.MaxQueuedPerUser != nil {
+			if channel, ok := channelManager.GetChannel("discord"); ok {
+				if discord, ok := channel.(*channels.DiscordChannel); ok {
+					discord.SetDeferredAudio(true)
+					jobManager.SetInboundPreparer(discord.PrepareInboundAudio)
+				}
+			}
+		}
+	}
 	// watchRoutingReload is always started, even when routing is disabled,
 	// so CLI-initiated routing changes (which touch the reload marker and
 	// may also flip Routing.Enabled) reach addon hooks without requiring
@@ -2841,6 +2851,9 @@ func getConfigPath() string {
 }
 
 func runGatewayDefaultDispatch(ctx context.Context, msgBus *bus.MessageBus, agentLoop *agent.AgentLoop, jobManager *routing.JobManager, target routing.LoopTarget) {
+	if jobManager != nil {
+		jobManager.Start(ctx)
+	}
 	for {
 		select {
 		case <-ctx.Done():

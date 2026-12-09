@@ -2,7 +2,10 @@ package channels
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +16,8 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/routing"
+	"github.com/sipeed/picoclaw/pkg/voice"
 )
 
 func newTestDiscordChannel() *DiscordChannel {
@@ -1268,5 +1273,276 @@ func TestProcessIncomingMessage_NewMessageWithoutMention(t *testing.T) {
 	}
 	if got.Metadata["is_edit"] != "false" {
 		t.Fatalf("expected is_edit=false, got %q", got.Metadata["is_edit"])
+	}
+}
+
+func TestDiscordDeferredAudioDoesNotDownloadBeforeAdmission(t *testing.T) {
+	ch := newTestDiscordChannel()
+	defer ch.bus.Close()
+	ch.SetDeferredAudio(true)
+	ch.downloadAttachmentFn = func(string, string) string { t.Fatal("download before admission"); return "" }
+	ch.transcriber = &rejectAudioTranscriber{t: t}
+	ch.processIncomingMessage(&discordgo.Session{}, &discordgo.Message{ID: "audio", ChannelID: "room", Author: &discordgo.User{ID: "alice"}, Attachments: []*discordgo.MessageAttachment{{URL: "https://offline.invalid/voice.ogg", Filename: "voice.ogg", ContentType: "audio/ogg"}}}, false)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	msg, ok := ch.bus.ConsumeInbound(ctx)
+	if !ok {
+		t.Fatal("no deferred inbound")
+	}
+	limit := 1
+	storePath := filepath.Join(t.TempDir(), "jobs.json")
+	workspace := t.TempDir()
+	saved := routing.JobRecord{ID: "saved", State: routing.JobStateQueued, Class: routing.JobClassWrite, Workspace: workspace, Message: bus.InboundMessage{Channel: "discord", ChatID: "room", SessionKey: "discord:room", SenderID: "alice", Content: "saved"}}
+	records := struct {
+		Jobs []routing.JobRecord `json:"jobs"`
+	}{Jobs: []routing.JobRecord{saved}}
+	data, err := json.Marshal(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	jm, err := routing.NewJobManager(storePath, config.JobsConfig{MaxConcurrent: 1, MaxQueued: &limit, MaxQueuedPerUser: &limit}, ch.bus, nil, func(routing.LoopTarget) (routing.JobRunner, error) {
+		t.Fatal("runner resolved while full")
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jm.SetInboundPreparer(ch.PrepareInboundAudio)
+	if err := jm.Submit(ctx, routing.LoopTarget{Workspace: workspace}, msg); err != routing.ErrQueueFull {
+		t.Fatalf("full audio admission: %v", err)
+	}
+	if len(msg.Media) != 1 || msg.Media[0] != "https://offline.invalid/voice.ogg" {
+		t.Fatalf("attachment lifetime lost: %+v", msg)
+	}
+}
+
+type rejectAudioTranscriber struct{ t *testing.T }
+
+func (r *rejectAudioTranscriber) IsAvailable() bool { return true }
+func (r *rejectAudioTranscriber) Transcribe(context.Context, string) (*voice.TranscriptionResponse, error) {
+	r.t.Fatal("transcription before admission")
+	return nil, nil
+}
+
+type successfulAudioTranscriber struct{ path string }
+
+func (r *successfulAudioTranscriber) IsAvailable() bool { return true }
+func (r *successfulAudioTranscriber) Transcribe(_ context.Context, path string) (*voice.TranscriptionResponse, error) {
+	r.path = path
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	return &voice.TranscriptionResponse{Text: "offline transcript"}, nil
+}
+func TestDiscordDeferredAudioTranscribesStagedFile(t *testing.T) {
+	ch := newTestDiscordChannel()
+	defer ch.bus.Close()
+	file := filepath.Join(t.TempDir(), "voice.bin")
+	if err := os.WriteFile(file, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	transcriber := &successfulAudioTranscriber{}
+	ch.transcriber = transcriber
+	encoded, _ := json.Marshal([]string{file})
+	msg := bus.InboundMessage{Channel: "discord", Media: []string{file}, Metadata: map[string]string{"deferred_audio": "true", "deferred_audio_sources": string(encoded)}}
+	if err := ch.PrepareInboundAudio(context.Background(), &msg); err != nil {
+		t.Fatal(err)
+	}
+	if transcriber.path != file || !strings.Contains(msg.Content, "offline transcript") {
+		t.Fatalf("transcription lost: %+v", msg)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal("staged attachment removed before runner")
+	}
+}
+
+type admissionAudioTrace struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (trace *admissionAudioTrace) record(event string) {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	trace.events = append(trace.events, event)
+}
+
+func (trace *admissionAudioTrace) snapshot() []string {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	return append([]string(nil), trace.events...)
+}
+
+func (trace *admissionAudioTrace) RoundTrip(request *http.Request) (*http.Response, error) {
+	trace.record("stage:" + request.URL.Path)
+	if request.URL.Host != "offline.invalid" || (request.URL.Path != "/voice.ogg" && request.URL.Path != "/notes.txt") {
+		return nil, fmt.Errorf("unexpected offline request: %s", request.URL)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("fixture:" + request.URL.Path)), Header: make(http.Header), Request: request}, nil
+}
+
+type admissionAudioTranscriber struct {
+	trace *admissionAudioTrace
+}
+
+func (transcriber *admissionAudioTranscriber) IsAvailable() bool { return true }
+
+func (transcriber *admissionAudioTranscriber) Transcribe(_ context.Context, path string) (*voice.TranscriptionResponse, error) {
+	transcriber.trace.record("transcribe:" + path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if string(data) != "fixture:/voice.ogg" {
+		return nil, fmt.Errorf("unexpected staged audio: %q", data)
+	}
+	return &voice.TranscriptionResponse{Text: "offline admission transcript"}, nil
+}
+
+type admissionAudioRunner struct {
+	trace    *admissionAudioTrace
+	messages chan bus.InboundMessage
+}
+
+func (runner *admissionAudioRunner) HandleInbound(context.Context, bus.InboundMessage) {}
+
+func (runner *admissionAudioRunner) RunJob(_ context.Context, message bus.InboundMessage, _ func(string, string)) (string, error) {
+	runner.trace.record("run")
+	runner.messages <- message
+	return "done", nil
+}
+
+func TestDiscordDeferredAudioAdmissionThroughRunner(test *testing.T) {
+	for _, scenario := range []string{"accepted", "queue_full", "missing_sender"} {
+		test.Run(scenario, func(test *testing.T) {
+			channel := newTestDiscordChannel()
+			defer channel.bus.Close()
+			channel.SetDeferredAudio(true)
+			trace := &admissionAudioTrace{}
+			previousTransport := http.DefaultTransport
+			http.DefaultTransport = trace
+			defer func() { http.DefaultTransport = previousTransport }()
+			channel.downloadAttachmentFn = func(string, string) string { trace.record("adapter_download"); return "" }
+			channel.transcriber = &admissionAudioTranscriber{trace: trace}
+			workspace := test.TempDir()
+			storePath := filepath.Join(test.TempDir(), "jobs.json")
+			senderID := "alice"
+			if scenario == "missing_sender" {
+				senderID = ""
+			}
+			channel.processIncomingMessage(&discordgo.Session{}, &discordgo.Message{
+				ID: "admission-audio", ChannelID: "room", GuildID: "guild", Content: "review this",
+				Author: &discordgo.User{ID: senderID},
+				Attachments: []*discordgo.MessageAttachment{
+					{URL: "https://offline.invalid/voice.ogg", Filename: "voice.ogg", ContentType: "audio/ogg"},
+					{URL: "https://offline.invalid/notes.txt", Filename: "notes.txt", ContentType: "text/plain"},
+				},
+			}, false)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			message, ok := channel.bus.ConsumeInbound(ctx)
+			if !ok {
+				test.Fatal("adapter did not publish inbound audio")
+			}
+			if message.SenderID != senderID || message.SessionKey != "discord:room" || message.Metadata["deferred_audio_sources"] != `["https://offline.invalid/voice.ogg"]` {
+				test.Fatalf("adapter lost queue identity or deferred audio: %+v", message)
+			}
+			if scenario == "queue_full" {
+				payload, err := json.Marshal(struct {
+					Jobs []routing.JobRecord `json:"jobs"`
+				}{Jobs: []routing.JobRecord{{ID: "saved", State: routing.JobStateQueued, Class: routing.JobClassWrite, Workspace: workspace, Message: message}}})
+				if err != nil {
+					test.Fatal(err)
+				}
+				if err := os.WriteFile(storePath, payload, 0600); err != nil {
+					test.Fatal(err)
+				}
+			}
+			runner := &admissionAudioRunner{trace: trace, messages: make(chan bus.InboundMessage, 1)}
+			limit := 1
+			manager, err := routing.NewJobManager(storePath, config.JobsConfig{MaxConcurrent: 1, MaxQueued: &limit, MaxQueuedPerUser: &limit}, nil, nil, func(routing.LoopTarget) (routing.JobRunner, error) {
+				trace.record("resolve")
+				return runner, nil
+			})
+			if err != nil {
+				test.Fatal(err)
+			}
+			manager.SetInboundPreparer(channel.PrepareInboundAudio)
+			if events := trace.snapshot(); len(events) != 0 {
+				test.Fatalf("work before admission: %v", events)
+			}
+			beforeSubmit, _ := os.ReadFile(storePath)
+			err = manager.Submit(ctx, routing.LoopTarget{Workspace: workspace}, message)
+			if scenario != "accepted" {
+				if (scenario == "queue_full" && err != routing.ErrQueueFull) || (scenario == "missing_sender" && (err == nil || !strings.Contains(err.Error(), "sender identity"))) {
+					test.Fatalf("rejection error: %v", err)
+				}
+				if events := trace.snapshot(); len(events) != 0 {
+					test.Fatalf("rejected input performed work: %v", events)
+				}
+				if _, err := os.Stat(filepath.Join(workspace, ".sciclaw")); !os.IsNotExist(err) {
+					test.Fatalf("rejected input created staging directory: %v", err)
+				}
+				afterSubmit, _ := os.ReadFile(storePath)
+				if string(beforeSubmit) != string(afterSubmit) {
+					test.Fatal("rejected input changed persisted queue")
+				}
+				return
+			}
+			if err != nil {
+				test.Fatal(err)
+			}
+			var received bus.InboundMessage
+			select {
+			case received = <-runner.messages:
+			case <-ctx.Done():
+				test.Fatal("accepted audio did not reach runner")
+			}
+			audioPath := filepath.Join(workspace, ".sciclaw", "inbound", "discord", "admission-audio", "voice.ogg")
+			notesPath := filepath.Join(filepath.Dir(audioPath), "notes.txt")
+			if received.SenderID != "alice" || received.Channel != "discord" || received.ChatID != "room" || received.SessionKey != "discord:room" || strings.Join(received.Media, "|") != audioPath+"|"+notesPath {
+				test.Fatalf("runner identity or staged media: %+v", received)
+			}
+			encodedAudio, _ := json.Marshal([]string{audioPath})
+			if received.Metadata["deferred_audio_sources"] != string(encodedAudio) || !strings.Contains(received.Content, "[audio transcription: offline admission transcript]") || !strings.Contains(received.Content, "Attachments staged locally") {
+				test.Fatalf("runner did not receive staged transcript: %+v", received)
+			}
+			for _, path := range received.Media {
+				data, err := os.ReadFile(path)
+				if err != nil || string(data) != "fixture:/"+filepath.Base(path) {
+					test.Fatalf("attachment lifetime/content at runner: %q %v", data, err)
+				}
+			}
+			wantEvents := "stage:/voice.ogg|stage:/notes.txt|transcribe:" + audioPath + "|resolve|run"
+			if events := strings.Join(trace.snapshot(), "|"); events != wantEvents {
+				test.Fatalf("pipeline order = %q, want %q", events, wantEvents)
+			}
+			for {
+				data, err := os.ReadFile(storePath)
+				var payload struct {
+					Jobs []routing.JobRecord `json:"jobs"`
+				}
+				if err != nil {
+					test.Fatal(err)
+				}
+				if err := json.Unmarshal(data, &payload); err != nil {
+					test.Fatal(err)
+				}
+				if len(payload.Jobs) == 1 && payload.Jobs[0].State == routing.JobStateDone {
+					if payload.Jobs[0].Message.SenderID != "alice" || payload.Jobs[0].Message.Metadata["deferred_audio_sources"] != message.Metadata["deferred_audio_sources"] {
+						test.Fatal("persisted queue identity or original audio sources changed")
+					}
+					break
+				}
+				select {
+				case <-ctx.Done():
+					test.Fatalf("accepted job did not finish: %+v", payload.Jobs)
+				case <-time.After(time.Millisecond):
+				}
+			}
+		})
 	}
 }
