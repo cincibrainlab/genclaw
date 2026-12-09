@@ -1016,6 +1016,10 @@ func (jm *JobManager) runJob(ctx context.Context, target LoopTarget, msg bus.Inb
 		progress.complete(JobStateCancelled, "cancelled", "Cancelled before start", ctx.Err())
 		return
 	}
+	if err := ctx.Err(); err != nil {
+		progress.complete(JobStateCancelled, "cancelled", "Cancelled before start", err)
+		return
+	}
 
 	progress.update(JobStateRunning, "preparing_context", "Preparing context")
 	if jm.admissionEnabled() {
