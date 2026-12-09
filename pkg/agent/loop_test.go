@@ -691,7 +691,7 @@ func TestRunLLMIteration_RejectsNarrativeCompletionForExplicitOutputTask(t *test
 
 func TestLocalTurnDiagnostics_RecordToolExecutionTracksErrors(t *testing.T) {
 	diag := newLocalTurnDiagnostics()
-	diag.recordToolExecution(275*time.Millisecond, &tools.ToolResult{IsError: true, Async: true})
+	diag.recordToolExecution(tools.ExecToolName, 275*time.Millisecond, &tools.ToolResult{IsError: true, Async: true, ForLLM: "synthetic sensitive output"})
 
 	if diag.ToolCalls != 1 {
 		t.Fatalf("tool_calls=%d", diag.ToolCalls)
@@ -707,6 +707,9 @@ func TestLocalTurnDiagnostics_RecordToolExecutionTracksErrors(t *testing.T) {
 	}
 	if diag.FailurePhase != "tool_execution" {
 		t.Fatalf("failure_phase=%q", diag.FailurePhase)
+	}
+	if diag.FailureReason != "shell command failed" {
+		t.Fatalf("unexpected shell failure diagnostic: %q", diag.FailureReason)
 	}
 }
 
@@ -759,6 +762,43 @@ func TestLocalTurnDiagnostics_RecordFailurePreservesFirstCause(t *testing.T) {
 	}
 	if fields["failure_reason"] != "deadline exceeded" {
 		t.Fatalf("fields=%v", fields)
+	}
+}
+
+func TestDebugRequestLogsOmitShellArgumentsAndResults(t *testing.T) {
+	prevLevel := logger.GetLevel()
+	logger.SetLevel(logger.DEBUG)
+	t.Cleanup(func() { logger.SetLevel(prevLevel) })
+
+	path := filepath.Join(t.TempDir(), "debug.log")
+	if err := logger.EnableFileLogging(path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(logger.DisableFileLogging)
+	messages := []providers.Message{
+		{Role: "assistant", ToolCalls: []providers.ToolCall{
+			{ID: "shell", Function: &providers.FunctionCall{Name: tools.ExecToolName, Arguments: "synthetic-command"}},
+			{ID: "weather", Function: &providers.FunctionCall{Name: "weather_forecast", Arguments: "ordinary-args"}},
+		}},
+		{Role: "tool", ToolCallID: "shell", Content: "synthetic-stderr"},
+		{Role: "tool", ToolCallID: "weather", Content: "ordinary-result"},
+		{Role: "tool", ToolCallID: "missing-from-history", Content: "unidentified-tool-output"},
+	}
+	logger.DebugCF("agent", "Full LLM request", map[string]interface{}{"messages_json": formatMessagesForLog(messages)})
+
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"ordinary-args", "ordinary-result", "Name: exec"} {
+		if !strings.Contains(string(contents), value) {
+			t.Errorf("diagnostic log lost %q", value)
+		}
+	}
+	for _, value := range []string{"synthetic-command", "synthetic-stderr", "unidentified-tool-output"} {
+		if strings.Contains(string(contents), value) {
+			t.Errorf("diagnostic log exposed %q", value)
+		}
 	}
 }
 
