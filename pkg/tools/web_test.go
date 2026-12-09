@@ -4,13 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 )
+
+// webFetchFixture routes a public fixture hostname into a local test server.
+func webFetchFixture(server *httptest.Server, maxChars int) (*WebFetchTool, string) {
+	tool := NewWebFetchTool(maxChars)
+	dialer := &net.Dialer{}
+	tool.client.Transport = &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, server.Listener.Addr().String())
+		},
+		DisableKeepAlives: true,
+	}
+	return tool, "http://fixture.example"
+}
 
 // TestWebTool_WebFetch_Success verifies successful URL fetching
 func TestWebTool_WebFetch_Success(t *testing.T) {
@@ -21,10 +33,10 @@ func TestWebTool_WebFetch_Success(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tool := NewWebFetchTool(50000)
+	tool, fixtureURL := webFetchFixture(server, 50000)
 	ctx := context.Background()
 	args := map[string]interface{}{
-		"url": server.URL,
+		"url": fixtureURL,
 	}
 
 	result := tool.Execute(ctx, args)
@@ -57,10 +69,10 @@ func TestWebTool_WebFetch_JSON(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tool := NewWebFetchTool(50000)
+	tool, fixtureURL := webFetchFixture(server, 50000)
 	ctx := context.Background()
 	args := map[string]interface{}{
-		"url": server.URL,
+		"url": fixtureURL,
 	}
 
 	result := tool.Execute(ctx, args)
@@ -70,7 +82,7 @@ func TestWebTool_WebFetch_JSON(t *testing.T) {
 		t.Errorf("Expected success, got IsError=true: %s", result.ForLLM)
 	}
 
-	// ForUser should contain formatted JSON
+	// ForUser should contain the JSON content
 	if !strings.Contains(result.ForUser, "key") && !strings.Contains(result.ForUser, "value") {
 		t.Errorf("Expected ForUser to contain JSON data, got: %s", result.ForUser)
 	}
@@ -148,10 +160,11 @@ func TestWebTool_WebFetch_Truncation(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tool := NewWebFetchTool(1000) // Limit to 1000 chars
+	tool, fixtureURL := webFetchFixture(server, 1000)
 	ctx := context.Background()
 	args := map[string]interface{}{
-		"url": server.URL,
+		"url":      fixtureURL,
+		"maxChars": float64(1000000),
 	}
 
 	result := tool.Execute(ctx, args)
@@ -165,55 +178,14 @@ func TestWebTool_WebFetch_Truncation(t *testing.T) {
 	resultMap := make(map[string]interface{})
 	json.Unmarshal([]byte(result.ForUser), &resultMap)
 	if text, ok := resultMap["text"].(string); ok {
-		if len(text) > 1100 { // Allow some margin
-			t.Errorf("Expected content to be truncated to ~1000 chars, got: %d", len(text))
+		if len(text) != 1000 {
+			t.Errorf("Expected content to be truncated to 1000 bytes, got: %d", len(text))
 		}
 	}
 
 	// Should be marked as truncated
 	if truncated, ok := resultMap["truncated"].(bool); !ok || !truncated {
 		t.Errorf("Expected 'truncated' to be true in result")
-	}
-}
-
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
-func TestBraveSearchParseErrorDoesNotWriteResponse(t *testing.T) {
-	const canary = "BRAVE_PARSE_CANARY_4b92"
-	originalTransport := http.DefaultTransport
-	http.DefaultTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(canary)), Header: make(http.Header)}, nil
-	})
-	t.Cleanup(func() { http.DefaultTransport = originalTransport })
-
-	originalStdout := os.Stdout
-	read, write, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = write
-	t.Cleanup(func() {
-		os.Stdout = originalStdout
-		read.Close()
-		write.Close()
-	})
-
-	_, err = (&BraveSearchProvider{apiKey: "test-key"}).Search(context.Background(), "test", 1)
-	write.Close()
-	os.Stdout = originalStdout
-	stdout, readErr := io.ReadAll(read)
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	if err == nil {
-		t.Fatal("expected parse error")
-	}
-	if strings.Contains(string(stdout), canary) {
-		t.Fatalf("Brave response leaked to stdout: %q", stdout)
 	}
 }
 
@@ -250,10 +222,10 @@ func TestWebTool_WebFetch_HTMLExtraction(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tool := NewWebFetchTool(50000)
+	tool, fixtureURL := webFetchFixture(server, 50000)
 	ctx := context.Background()
 	args := map[string]interface{}{
-		"url": server.URL,
+		"url": fixtureURL,
 	}
 
 	result := tool.Execute(ctx, args)

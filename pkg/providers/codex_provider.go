@@ -45,7 +45,6 @@ func NewCodexProvider(token, accountID string) *CodexProvider {
 		option.WithBaseURL("https://chatgpt.com/backend-api/codex"),
 		option.WithAPIKey(token),
 		option.WithHTTPClient(transport.NewCloudflareClient()),
-		option.WithMaxRetries(0),
 	}
 	opts = appendCodexIdentityHeaders(opts)
 	if accountID != "" {
@@ -154,10 +153,10 @@ func (p *CodexProvider) Chat(ctx context.Context, messages []Message, tools []To
 		if errors.As(err, &sdkErr) {
 			return nil, newAPIError("Codex", sdkErr.Response, []byte(sdkErr.RawJSON()), err)
 		}
-		return nil, &providerRuntimeError{provider: "Codex", err: fmt.Errorf("codex API call: %w", err)}
+		return nil, fmt.Errorf("codex API call: %w", err)
 	}
 	if finalResp == nil {
-		return nil, &providerRuntimeError{provider: "Codex", err: &responseDecodeError{err: errors.New("codex API call: stream ended without a response payload")}}
+		return nil, fmt.Errorf("codex API call: stream ended without a response payload")
 	}
 
 	// If the completed response has an empty Output array but we collected
@@ -343,6 +342,12 @@ func buildCodexParams(messages []Message, tools []ToolDefinition, model string, 
 
 	if len(tools) > 0 {
 		params.Tools = translateToolsForCodex(tools)
+		disableHostedTools, _ := options[OptionDisableHostedTools].(bool)
+		if !disableHostedTools {
+			params.Tools = append(params.Tools, responses.ToolUnionParam{
+				OfImageGeneration: &responses.ToolImageGenerationParam{},
+			})
+		}
 	}
 
 	return params
@@ -390,13 +395,6 @@ func translateToolsForCodex(tools []ToolDefinition) []responses.ToolUnionParam {
 		}
 		result = append(result, responses.ToolUnionParam{OfFunction: &ft})
 	}
-	// Hosted Responses image tool. Microtested against chatgpt.com Codex backend
-	// with gpt-5.5 OAuth: the model emits image_generation_call items when asked
-	// to generate an image. Keep this ahead of function tools so the model can
-	// choose it without a local generate_image function.
-	result = append(result, responses.ToolUnionParam{
-		OfImageGeneration: &responses.ToolImageGenerationParam{},
-	})
 	return result
 }
 

@@ -48,12 +48,11 @@ var (
 	}
 )
 
+const ExecToolName = "exec"
+
 const (
-	execSlowLogThreshold   = 2 * time.Second
-	execStageLogThreshold  = 250 * time.Millisecond
-	execCommandPreviewMax  = 220
-	execStderrPreviewMax   = 320
-	execWorkingDirMaxChars = 220
+	execSlowLogThreshold  = 2 * time.Second
+	execStageLogThreshold = 250 * time.Millisecond
 )
 
 //go:embed assets/nih-standard.docx
@@ -99,7 +98,7 @@ func (t *ExecTool) SetExtraEnv(env map[string]string) {
 }
 
 func (t *ExecTool) Name() string {
-	return "exec"
+	return ExecToolName
 }
 
 func (t *ExecTool) Description() string {
@@ -126,10 +125,6 @@ func (t *ExecTool) Parameters() map[string]interface{} {
 func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *ToolResult {
 	execStartedAt := time.Now()
 	totalDuration := func() time.Duration { return time.Since(execStartedAt) }
-	commandPreview := ""
-	commandExecPreview := ""
-	requestedCWD := t.workingDir
-	resolvedCWD := ""
 	cwdSource := "tool_default"
 	var cwdResolveDuration time.Duration
 	var cwdValidateDuration time.Duration
@@ -139,12 +134,9 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *To
 	var waitDuration time.Duration
 	var terminateDuration time.Duration
 
+	// Operational logs carry status and timing only. Detailed output stays in the tool result.
 	logFields := func(extra map[string]interface{}) map[string]interface{} {
 		fields := map[string]interface{}{
-			"command":          commandPreview,
-			"command_exec":     commandExecPreview,
-			"requested_cwd":    truncateForLog(requestedCWD, execWorkingDirMaxChars),
-			"resolved_cwd":     truncateForLog(resolvedCWD, execWorkingDirMaxChars),
 			"cwd_source":       cwdSource,
 			"total_ms":         totalDuration().Milliseconds(),
 			"cwd_resolve_ms":   cwdResolveDuration.Milliseconds(),
@@ -166,13 +158,10 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *To
 	if !ok {
 		return ErrorResult("command is required")
 	}
-	commandPreview = truncateForLog(strings.TrimSpace(command), execCommandPreviewMax)
-	commandExecPreview = commandPreview
 
 	cwd := t.workingDir
 	if wd, ok := args["working_dir"].(string); ok && wd != "" {
 		cwd = wd
-		requestedCWD = wd
 		cwdSource = "tool_arg"
 	}
 
@@ -182,73 +171,74 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *To
 		cwdResolveDuration = time.Since(cwdResolveStartedAt)
 		if err == nil {
 			cwd = wd
-			requestedCWD = wd
 			cwdSource = "os_getwd"
 		} else {
-			logger.WarnCF("tool.exec", "Exec could not resolve default working directory", logFields(map[string]interface{}{
-				"error": err.Error(),
-			}))
+			logger.WarnCF("tool.exec", "Exec could not resolve default working directory", logFields(nil))
 		}
 	}
-	resolvedCWD = cwd
 
 	if t.restrictToWorkspace && strings.TrimSpace(cwd) != "" {
 		cwdValidateStartedAt := time.Now()
 		resolvedCWD, err := validatePathWithPolicy(cwd, t.workingDir, true, AccessRead, t.sharedWorkspace, t.sharedWorkspaceReadOnly)
 		cwdValidateDuration = time.Since(cwdValidateStartedAt)
 		if err != nil {
-			logger.WarnCF("tool.exec", "Exec blocked: invalid working directory", logFields(map[string]interface{}{
-				"error": err.Error(),
-			}))
+			logger.WarnCF("tool.exec", "Exec blocked: invalid working directory", logFields(nil))
 			return UserErrorResult("Command blocked by safety guard (" + err.Error() + ")")
 		}
 		cwd = resolvedCWD
-		resolvedCWD = cwd
 	}
 
 	guardStartedAt := time.Now()
 	guardError := t.guardCommand(command, cwd)
 	guardDuration = time.Since(guardStartedAt)
 	if guardError != "" {
-		logger.WarnCF("tool.exec", "Exec blocked by safety guard", logFields(map[string]interface{}{
-			"error": guardError,
-		}))
+		logger.WarnCF("tool.exec", "Exec blocked by safety guard", logFields(nil))
 		return UserErrorResult(guardError)
 	}
-	pandocStartedAt := time.Now()
-	withPandocDefaults, pandocErr := t.commandWithPandocDefaults(command)
-	pandocDuration = time.Since(pandocStartedAt)
-	if pandocErr != nil {
-		logger.ErrorCF("tool.exec", "Exec failed while preparing pandoc defaults", logFields(map[string]interface{}{
-			"error": pandocErr.Error(),
-		}))
-		return ErrorResult(pandocErr.Error())
+	mode := os.Getenv(execSandboxEnv)
+	if mode == "" {
+		pandocStartedAt := time.Now()
+		withPandocDefaults, pandocErr := t.commandWithPandocDefaults(command)
+		pandocDuration = time.Since(pandocStartedAt)
+		if pandocErr != nil {
+			logger.ErrorCF("tool.exec", "Exec failed while preparing pandoc defaults", logFields(nil))
+			return ErrorResult(pandocErr.Error())
+		}
+		command = withPandocDefaults
 	}
-	command = withPandocDefaults
-	commandExecPreview = truncateForLog(strings.TrimSpace(command), execCommandPreviewMax)
 
 	cmdCtx, cancel := context.WithTimeout(ctx, t.timeout)
 	defer cancel()
-
+	if mode == "runner" {
+		return t.executeShellRunner(cmdCtx, cwd, command)
+	}
 	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(cmdCtx, "powershell", "-NoProfile", "-NonInteractive", "-Command", command)
+	if mode != "" {
+		var err error
+		cmd, err = t.isolatedCommand(cmdCtx, mode, cwd, command)
+		if err != nil {
+			return ErrorResult(err.Error())
+		}
 	} else {
-		cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
+		if runtime.GOOS == "windows" {
+			cmd = exec.CommandContext(cmdCtx, "powershell", "-NoProfile", "-NonInteractive", "-Command", command)
+		} else {
+			cmd = exec.CommandContext(cmdCtx, "sh", "-c", command)
+		}
+		if cwd != "" {
+			cmd.Dir = cwd
+		}
+		envOverrides := make(map[string]string)
+		for k, v := range t.extraEnv {
+			envOverrides[k] = v
+		}
+		pathBase := envOverrides["PATH"]
+		if strings.TrimSpace(pathBase) == "" {
+			pathBase = os.Getenv("PATH")
+		}
+		envOverrides["PATH"] = mergedExecPATH(pathBase)
+		cmd.Env = mergeEnv(os.Environ(), envOverrides)
 	}
-	if cwd != "" {
-		cmd.Dir = cwd
-	}
-	envOverrides := make(map[string]string)
-	for k, v := range t.extraEnv {
-		envOverrides[k] = v
-	}
-	pathBase := envOverrides["PATH"]
-	if strings.TrimSpace(pathBase) == "" {
-		pathBase = os.Getenv("PATH")
-	}
-	envOverrides["PATH"] = mergedExecPATH(pathBase)
-	cmd.Env = mergeEnv(os.Environ(), envOverrides)
 
 	prepareCommandForTermination(cmd)
 
@@ -259,9 +249,7 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *To
 	startStartedAt := time.Now()
 	if err := cmd.Start(); err != nil {
 		startDuration = time.Since(startStartedAt)
-		logger.ErrorCF("tool.exec", "Exec failed to start process", logFields(map[string]interface{}{
-			"error": err.Error(),
-		}))
+		logger.ErrorCF("tool.exec", "Exec failed to start process", logFields(nil))
 		return ErrorResult(fmt.Sprintf("failed to start command: %v", err))
 	}
 	startDuration = time.Since(startStartedAt)
@@ -320,10 +308,6 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *To
 	shouldLogSlow := totalDuration() >= execSlowLogThreshold ||
 		cwdValidateDuration >= execStageLogThreshold ||
 		guardDuration >= execStageLogThreshold
-	stderrPreview := ""
-	if stderr.Len() > 0 {
-		stderrPreview = truncateForLog(strings.TrimSpace(stderr.String()), execStderrPreviewMax)
-	}
 
 	if err != nil {
 		logMessage := "Exec command failed"
@@ -331,14 +315,12 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *To
 			logMessage = "Exec command timed out"
 		}
 		extra := map[string]interface{}{
-			"error":          err.Error(),
-			"timed_out":      timedOut,
-			"force_killed":   forceKilled,
-			"ctx_error":      "",
-			"stderr_preview": stderrPreview,
+			"timed_out":    timedOut,
+			"canceled":     errors.Is(cmdCtxErr, context.Canceled),
+			"force_killed": forceKilled,
 		}
-		if cmdCtxErr != nil {
-			extra["ctx_error"] = cmdCtxErr.Error()
+		if cmd.ProcessState != nil {
+			extra["exit_code"] = cmd.ProcessState.ExitCode()
 		}
 		logger.ErrorCF("tool.exec", logMessage, logFields(extra))
 		return &ToolResult{
@@ -348,9 +330,7 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *To
 		}
 	}
 	if shouldLogSlow {
-		logger.WarnCF("tool.exec", "Exec command slow", logFields(map[string]interface{}{
-			"stderr_preview": stderrPreview,
-		}))
+		logger.WarnCF("tool.exec", "Exec command slow", logFields(nil))
 	}
 
 	return &ToolResult{
@@ -358,20 +338,6 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *To
 		ForUser: output,
 		IsError: false,
 	}
-}
-
-func truncateForLog(input string, max int) string {
-	if max <= 0 {
-		return ""
-	}
-	input = strings.TrimSpace(input)
-	if len(input) <= max {
-		return input
-	}
-	if max <= 3 {
-		return input[:max]
-	}
-	return input[:max-3] + "..."
 }
 
 func mergeEnv(base []string, overrides map[string]string) []string {

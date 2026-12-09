@@ -2,12 +2,14 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
 type ToolRegistry struct {
@@ -69,28 +71,24 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, args map[string
 	return r.ExecuteWithContext(ctx, name, args, "", "", nil)
 }
 
-// IsGiteaMCPLogSensitive includes the legacy name for saved sessions and rejected calls.
-func IsGiteaMCPLogSensitive(name string) bool {
-	return name == "atomicqms_mcp" || name == "gitea_mcp"
-}
-
-// ToolLogArgs excludes Gitea arguments from logs and audit hooks.
-func ToolLogArgs(name string, args map[string]interface{}) map[string]interface{} {
-	if IsGiteaMCPLogSensitive(name) {
-		return map[string]interface{}{"arguments": "[REDACTED]"}
+// ToolCallLogMessage preserves ordinary diagnostics without logging shell commands.
+func ToolCallLogMessage(name string, args map[string]interface{}) string {
+	if name == ExecToolName {
+		return "Tool call: " + name
 	}
-	return args
+	payload, _ := json.Marshal(args)
+	return fmt.Sprintf("Tool call: %s(%s)", name, utils.Truncate(string(payload), 200))
 }
 
 // ExecuteWithContext executes a tool with channel/chatID context and optional async callback.
 // If the tool implements AsyncTool and a non-nil callback is provided,
 // the callback will be set on the tool before execution.
 func (r *ToolRegistry) ExecuteWithContext(ctx context.Context, name string, args map[string]interface{}, channel, chatID string, asyncCallback AsyncCallback) *ToolResult {
-	logger.InfoCF("tool", "Tool execution started",
-		map[string]interface{}{
-			"tool": name,
-			"args": ToolLogArgs(name, args),
-		})
+	startFields := map[string]interface{}{"tool": name}
+	if name != ExecToolName {
+		startFields["args"] = args
+	}
+	logger.InfoCF("tool", "Tool execution started", startFields)
 
 	tool, ok := r.Get(name)
 	if !ok {
@@ -121,16 +119,11 @@ func (r *ToolRegistry) ExecuteWithContext(ctx context.Context, name string, args
 
 	// Log based on result type
 	if result.IsError {
-		errorDetail := result.ForLLM
-		if IsGiteaMCPLogSensitive(name) {
-			errorDetail = "[REDACTED]"
+		fields := map[string]interface{}{"tool": name, "duration": duration.Milliseconds()}
+		if name != ExecToolName {
+			fields["error"] = result.ForLLM
 		}
-		logger.ErrorCF("tool", "Tool execution failed",
-			map[string]interface{}{
-				"tool":     name,
-				"duration": duration.Milliseconds(),
-				"error":    errorDetail,
-			})
+		logger.ErrorCF("tool", "Tool execution failed", fields)
 	} else if result.Async {
 		logger.InfoCF("tool", "Tool started (async)",
 			map[string]interface{}{

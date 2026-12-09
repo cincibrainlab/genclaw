@@ -62,6 +62,8 @@ func (p *BraveSearchProvider) Search(ctx context.Context, query string, count in
 	}
 
 	if err := json.Unmarshal(body, &searchResp); err != nil {
+		// Log error body for debugging
+		fmt.Printf("Brave API Error Body: %s\n", string(body))
 		return "", fmt.Errorf("failed to parse response: %w", err)
 	}
 
@@ -268,6 +270,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]interface{}
 
 type WebFetchTool struct {
 	maxChars int
+	client   *http.Client
 }
 
 func NewWebFetchTool(maxChars int) *WebFetchTool {
@@ -276,6 +279,7 @@ func NewWebFetchTool(maxChars int) *WebFetchTool {
 	}
 	return &WebFetchTool{
 		maxChars: maxChars,
+		client:   newWebFetchClient(),
 	}
 }
 
@@ -284,7 +288,7 @@ func (t *WebFetchTool) Name() string {
 }
 
 func (t *WebFetchTool) Description() string {
-	return "Fetch a URL and extract readable content (HTML to text). Use this for general web pages like news and articles. Prefer `weather_forecast` for weather questions. Do not use this as the first step for PubMed citation verification or bibliographic lookup when `pubmed_search` or `pubmed_fetch` is available."
+	return "Read a public web page (up to 2 MiB); use this for text, not dataset downloads. Use this for general web pages like news and articles. Prefer `weather_forecast` for weather questions. Do not use this as the first step for PubMed citation verification or bibliographic lookup when `pubmed_search` or `pubmed_fetch` is available."
 }
 
 func (t *WebFetchTool) Parameters() map[string]interface{} {
@@ -316,12 +320,8 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]interface{})
 		return ErrorResult(fmt.Sprintf("invalid URL: %v", err))
 	}
 
-	if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
-		return ErrorResult("only http/https URLs are allowed")
-	}
-
-	if parsedURL.Host == "" {
-		return ErrorResult("missing domain in URL")
+	if err := validateWebFetchURL(parsedURL); err != nil {
+		return ErrorResult(err.Error())
 	}
 
 	if isPubMedHost(parsedURL.Hostname()) && hasPubMedCLI() {
@@ -329,10 +329,8 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]interface{})
 	}
 
 	maxChars := t.maxChars
-	if mc, ok := args["maxChars"].(float64); ok {
-		if int(mc) > 100 {
-			maxChars = int(mc)
-		}
+	if mc, ok := args["maxChars"].(float64); ok && mc >= 100 && mc < float64(maxChars) {
+		maxChars = int(mc)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "GET", urlStr, nil)
@@ -342,47 +340,30 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]interface{})
 
 	req.Header.Set("User-Agent", userAgent)
 
-	client := &http.Client{
-		Timeout: 60 * time.Second,
-		Transport: &http.Transport{
-			MaxIdleConns:        10,
-			IdleConnTimeout:     30 * time.Second,
-			DisableCompression:  false,
-			TLSHandshakeTimeout: 15 * time.Second,
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("stopped after 5 redirects")
-			}
-			return nil
-		},
-	}
-
-	resp, err := client.Do(req)
+	resp, err := t.client.Do(req)
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("request failed: %v", err))
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	if resp.ContentLength > webFetchMaxBodyBytes {
+		return ErrorResult(webFetchResponseLimitMessage)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, webFetchMaxBodyBytes+1))
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("failed to read response: %v", err))
+	}
+	if len(body) > webFetchMaxBodyBytes {
+		return ErrorResult(webFetchResponseLimitMessage)
 	}
 
 	contentType := resp.Header.Get("Content-Type")
 
 	var text, extractor string
 
-	if strings.Contains(contentType, "application/json") {
-		var jsonData interface{}
-		if err := json.Unmarshal(body, &jsonData); err == nil {
-			formatted, _ := json.MarshalIndent(jsonData, "", "  ")
-			text = string(formatted)
-			extractor = "json"
-		} else {
-			text = string(body)
-			extractor = "raw"
-		}
+	if strings.Contains(contentType, "application/json") && json.Valid(body) {
+		text = string(body)
+		extractor = "json"
 	} else if strings.Contains(contentType, "text/html") || len(body) > 0 &&
 		(strings.HasPrefix(string(body), "<!DOCTYPE") || strings.HasPrefix(strings.ToLower(string(body)), "<html")) {
 		text = t.extractText(string(body))

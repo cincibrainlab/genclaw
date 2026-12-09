@@ -27,15 +27,8 @@ type HTTPProvider struct {
 	httpClient *http.Client
 }
 
-type responseDecodeError struct {
-	err error
-}
-
-func (e *responseDecodeError) Error() string { return e.err.Error() }
-func (e *responseDecodeError) Unwrap() error { return e.err }
-
 func NewHTTPProvider(apiKey, apiBase, proxy string) *HTTPProvider {
-	return NewHTTPProviderWithTimeout(apiKey, apiBase, proxy, 120*time.Second)
+	return NewHTTPProviderWithTimeout(apiKey, apiBase, proxy, 30*time.Second)
 }
 
 func NewHTTPProviderWithTimeout(apiKey, apiBase, proxy string, timeout time.Duration) *HTTPProvider {
@@ -121,24 +114,20 @@ func (p *HTTPProvider) Chat(ctx context.Context, messages []Message, tools []Too
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return nil, &providerRuntimeError{provider: "HTTP", err: fmt.Errorf("failed to send request: %w", err)}
+		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := readProviderResponse(resp)
 	if err != nil {
-		return nil, &providerRuntimeError{provider: "HTTP", err: fmt.Errorf("failed to read response: %w", err)}
+		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, NewAPIError("HTTP", resp, body)
 	}
 
-	response, err := p.parseResponse(body)
-	if err != nil {
-		return nil, &providerRuntimeError{provider: "HTTP", err: err}
-	}
-	return response, nil
+	return p.parseResponse(body)
 }
 
 func (p *HTTPProvider) parseResponse(body []byte) (*LLMResponse, error) {
@@ -161,7 +150,7 @@ func (p *HTTPProvider) parseResponse(body []byte) (*LLMResponse, error) {
 	}
 
 	if err := json.Unmarshal(body, &apiResponse); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal response: %w", &responseDecodeError{err: err})
+		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
 	}
 
 	if len(apiResponse.Choices) == 0 {

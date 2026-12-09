@@ -2,6 +2,9 @@ package providers
 
 import "context"
 
+// OptionDisableHostedTools limits a request to the caller's explicit tool definitions.
+const OptionDisableHostedTools = "disable_hosted_tools"
+
 type ToolCall struct {
 	ID        string                 `json:"id"`
 	Type      string                 `json:"type,omitempty"`

@@ -18,17 +18,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/chzyer/readline"
-	"github.com/google/uuid"
 	"github.com/sipeed/picoclaw/cmd/picoclaw/tui"
 	"github.com/sipeed/picoclaw/pkg/addons"
 	"github.com/sipeed/picoclaw/pkg/agent"
@@ -78,11 +74,6 @@ const cliName = "picoclaw"
 const primaryCLIName = "sciclaw"
 
 const docsURLBase = "https://drpedapati.github.io/sciclaw/docs.html"
-
-type agentDirectResult struct {
-	Response string             `json:"response"`
-	Error    *bus.OutboundError `json:"error,omitempty"`
-}
 
 var baselineScienceSkillNames = []string{
 	"scientific-writing",
@@ -173,7 +164,7 @@ func main() {
 	}
 
 	command := os.Args[1]
-	if shouldOfferConfigHealthRepair(command) && !(command == "agent" && slices.Contains(os.Args[2:], "--json")) {
+	if shouldOfferConfigHealthRepair(command) {
 		if err := maybeOfferConfigHealthRepair(); err != nil {
 			fmt.Printf("Warning: config health check failed: %v\n", err)
 		}
@@ -1254,15 +1245,13 @@ func agentCmd() {
 	sessionKey := "cli:default"
 	modelOverride := ""
 	effortOverride := ""
-	jsonOutput := false
-	debugOutput := false
 
 	args := os.Args[2:]
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--debug", "-d":
 			logger.SetLevel(logger.DEBUG)
-			debugOutput = true
+			fmt.Println("🔍 Debug mode enabled")
 		case "-m", "--message":
 			if i+1 < len(args) {
 				message = args[i+1]
@@ -1283,21 +1272,12 @@ func agentCmd() {
 				effortOverride = args[i+1]
 				i++
 			}
-		case "--json":
-			jsonOutput = true
 		}
-	}
-	if jsonOutput {
-		if home, err := os.UserHomeDir(); err == nil {
-			_ = logger.EnableFileLogging(filepath.Join(home, ".picoclaw", "web.log"))
-		}
-	} else if debugOutput {
-		fmt.Println("🔍 Debug mode enabled")
 	}
 
 	cfg, err := loadConfig()
 	if err != nil {
-		printAgentStartupFailure(jsonOutput, err)
+		fmt.Printf("Error loading config: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -1305,7 +1285,7 @@ func agentCmd() {
 
 	provider, err := providers.CreateProvider(cfg)
 	if err != nil {
-		printAgentStartupFailure(jsonOutput, err)
+		fmt.Printf("Error creating provider: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -1324,49 +1304,15 @@ func agentCmd() {
 	if message != "" {
 		ctx := context.Background()
 		response, err := agentLoop.ProcessDirect(ctx, message, sessionKey)
-		if jsonOutput {
-			printAgentDirectJSON(response, err)
-			if err != nil {
-				os.Exit(agentDirectExitCode(err))
-			}
-			return
-		}
 		printAgentDirectResult(logo, response, err)
 		if err != nil {
 			os.Exit(agentDirectExitCode(err))
 		}
 		return
+	} else {
+		fmt.Printf("%s Interactive mode (Ctrl+C to exit)\n\n", logo)
+		interactiveMode(agentLoop, sessionKey)
 	}
-	if jsonOutput {
-		printAgentStartupFailure(true, errors.New("agent direct mode requires -m or --message"))
-		os.Exit(1)
-	}
-	fmt.Printf("%s Interactive mode (Ctrl+C to exit)\n\n", logo)
-	interactiveMode(agentLoop, sessionKey)
-}
-
-func printAgentStartupFailure(jsonOutput bool, err error) {
-	logger.ErrorCF("agent", "agent_startup_failed", map[string]interface{}{"error": err.Error()})
-	if jsonOutput {
-		printAgentDirectJSON("", err)
-		return
-	}
-	if message, _, ok := agent.UserError(err); ok {
-		fmt.Printf("\n%s %s\n\n", logo, message)
-		return
-	}
-	fmt.Printf("\n%s The agent could not start. Please contact an administrator.\n\n", logo)
-}
-
-func printAgentDirectJSON(response string, err error) {
-	result := agentDirectResult{Response: response}
-	if userMessage, userError, ok := agent.UserError(err); ok {
-		result.Response = userMessage
-		result.Error = userError
-	} else if err != nil {
-		result.Response = "The request could not be completed. Please try again, then contact an administrator if it continues."
-	}
-	_ = json.NewEncoder(os.Stdout).Encode(result)
 }
 
 func applyAgentCLIOverrides(cfg *config.Config, modelOverride, effortOverride string) {
@@ -1469,10 +1415,6 @@ func printAgentDirectResult(logo, response string, err error) {
 		return
 	}
 	if agent.IsIncompleteTurn(err) && strings.TrimSpace(response) != "" {
-		return
-	}
-	if message, _, ok := agent.UserError(err); ok {
-		fmt.Printf("%s\n", message)
 		return
 	}
 	fmt.Printf("Error: %v\n", err)
@@ -1755,13 +1697,11 @@ func gatewayCmd() {
 		}
 	}
 
-	var inboundMediaRewrites atomic.Pointer[map[string]string]
-	inboundMediaRewrites.Store(&cfg.Routing.InboundMediaURLRewrites)
 	var channelHistoryCB tools.FetchChannelHistoryCallback
 	if discordCh, ok := channelManager.GetChannel("discord"); ok {
 		if dc, ok := discordCh.(*channels.DiscordChannel); ok {
-			channelHistoryCB = discordHistoryCallback(dc.GetChannelMessages)
-			attachChannelHistoryCallback(agentLoop, channelHistoryCB, &inboundMediaRewrites)
+			channelHistoryCB = discordHistoryCallback(dc)
+			attachChannelHistoryCallback(agentLoop, channelHistoryCB)
 			dc.SetSlashSkillCatalogCallback(func(channelID, guildID, userID string) ([]channels.SlashSkillChoice, error) {
 				return listDiscordSlashSkills(cfg, channelID, guildID, userID)
 			})
@@ -1821,7 +1761,7 @@ func gatewayCmd() {
 		al := agent.NewAgentLoopWithOptions(cloned, msgBus, loopProvider, agent.LoopOptions{
 			ToolProfile: agent.ToolProfileSideLane,
 		})
-		attachChannelHistoryCallback(al, channelHistoryCB, &inboundMediaRewrites)
+		attachChannelHistoryCallback(al, channelHistoryCB)
 		return al, nil
 	}
 	if cfg.Jobs.Enabled && cfg.Jobs.DiscordAsyncDefault {
@@ -1836,7 +1776,6 @@ func gatewayCmd() {
 				}
 				return agentLoop, nil
 			},
-			func() map[string]string { return currentInboundMediaRewrites(&inboundMediaRewrites) },
 		)
 		if jmErr != nil {
 			fmt.Printf("Warning: background jobs disabled: %v\n", jmErr)
@@ -1865,7 +1804,7 @@ func gatewayCmd() {
 		})
 		if channelHistoryCB != nil {
 			poolSetup = append(poolSetup, func(al *agent.AgentLoop) {
-				attachChannelHistoryCallback(al, channelHistoryCB, &inboundMediaRewrites)
+				attachChannelHistoryCallback(al, channelHistoryCB)
 			})
 		}
 		loopPool = routing.NewAgentLoopPool(cfg, msgBus, poolSetup...)
@@ -1883,18 +1822,22 @@ func gatewayCmd() {
 		}()
 		fmt.Printf("✓ Routing enabled: %d mapping(s)\n", len(cfg.Routing.Mappings))
 	}
-	go watchRoutingReload(ctx, routingDispatcher, &inboundMediaRewrites)
+	go watchRoutingReload(ctx, routingDispatcher)
 	fmt.Printf("✓ Routing reload trigger: %s\n", routingReloadTriggerPath())
 	if !cfg.Routing.Enabled {
-		go runGatewayDefaultDispatch(ctx, msgBus, agentLoop, jobManager, routing.LoopTarget{
-			Workspace: cfg.WorkspacePath(),
-			Runtime: routing.RuntimeProfile{
-				Mode:         cfg.EffectiveMode(),
-				LocalBackend: cfg.Agents.Defaults.LocalBackend,
-				LocalModel:   cfg.Agents.Defaults.LocalModel,
-				LocalPreset:  cfg.Agents.Defaults.LocalPreset,
-			},
-		}, &inboundMediaRewrites)
+		if jobManager != nil {
+			go runGatewayDefaultDispatch(ctx, msgBus, agentLoop, jobManager, routing.LoopTarget{
+				Workspace: cfg.WorkspacePath(),
+				Runtime: routing.RuntimeProfile{
+					Mode:         cfg.EffectiveMode(),
+					LocalBackend: cfg.Agents.Defaults.LocalBackend,
+					LocalModel:   cfg.Agents.Defaults.LocalModel,
+					LocalPreset:  cfg.Agents.Defaults.LocalPreset,
+				},
+			})
+		} else {
+			go agentLoop.Run(ctx)
+		}
 	}
 
 	if err := cronService.Start(); err != nil {
@@ -1909,9 +1852,6 @@ func gatewayCmd() {
 
 	if err := channelManager.StartAll(ctx); err != nil {
 		fmt.Printf("Error starting channels: %v\n", err)
-	}
-	if jobManager != nil {
-		jobManager.NotifyInterruptedAttachments(ctx)
 	}
 
 	sigChan := make(chan os.Signal, 1)
@@ -2259,64 +2199,18 @@ func modelsCmd() {
 	}
 }
 
-func currentInboundMediaRewrites(rewrites *atomic.Pointer[map[string]string]) map[string]string {
-	if rewrites == nil {
-		return nil
-	}
-	if current := rewrites.Load(); current != nil {
-		return *current
-	}
-	return nil
-}
-
-func attachChannelHistoryCallback(al *agent.AgentLoop, cb tools.FetchChannelHistoryCallback, rewrites *atomic.Pointer[map[string]string]) {
+// discordHistoryCallback builds a FetchChannelHistoryCallback that reads
+// messages from the Discord REST API via the given DiscordChannel.
+func attachChannelHistoryCallback(al *agent.AgentLoop, cb tools.FetchChannelHistoryCallback) {
 	if al == nil || cb == nil {
 		return
 	}
-	al.SetChannelHistoryCallback(historyStagingCallback(al.Workspace(), cb, rewrites))
+	al.SetChannelHistoryCallback(cb)
 }
 
-func historyStagingCallback(workspace string, cb tools.FetchChannelHistoryCallback, rewrites *atomic.Pointer[map[string]string]) tools.FetchChannelHistoryCallback {
-	return func(ctx context.Context, channelID string, limit int, beforeID string) ([]tools.ChannelHistoryMessage, error) {
-		messages, err := cb(ctx, channelID, limit, beforeID)
-		if err != nil {
-			return nil, err
-		}
-		for i := range messages {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			msg := &messages[i]
-			if len(msg.Media) == 0 {
-				continue
-			}
-			root := filepath.Join(workspace, ".sciclaw", "inbound", "discord-history")
-			if err := os.MkdirAll(root, 0755); err != nil {
-				msg.Content += "\nAttachments could not be staged locally."
-				continue
-			}
-			dir, err := os.MkdirTemp(root, "message-")
-			if err != nil {
-				msg.Content += "\nAttachments could not be staged locally."
-				continue
-			}
-			inbound := bus.InboundMessage{Channel: "discord-history", ChatID: channelID, Content: msg.Content, Media: msg.Media, Metadata: map[string]string{"message_id": filepath.Base(dir)}}
-			err = routing.PrepareInboundMedia(ctx, workspace, &inbound, currentInboundMediaRewrites(rewrites))
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if err != nil {
-				inbound.Content += "\nAttachments could not be staged locally."
-			}
-			msg.Content = inbound.Content
-		}
-		return messages, nil
-	}
-}
-
-func discordHistoryCallback(fetch func(string, int, string) ([]*discordgo.Message, error)) tools.FetchChannelHistoryCallback {
-	return func(ctx context.Context, channelID string, limit int, beforeID string) ([]tools.ChannelHistoryMessage, error) {
-		msgs, err := fetch(channelID, limit, beforeID)
+func discordHistoryCallback(dc *channels.DiscordChannel) tools.FetchChannelHistoryCallback {
+	return func(channelID string, limit int, beforeID string) ([]tools.ChannelHistoryMessage, error) {
+		msgs, err := dc.GetChannelMessages(channelID, limit, beforeID)
 		if err != nil {
 			return nil, err
 		}
@@ -2327,22 +2221,10 @@ func discordHistoryCallback(fetch func(string, int, string) ([]*discordgo.Messag
 			if msg.Author != nil {
 				author = msg.Author.Username
 			}
-			var media []string
-			for _, attachment := range msg.Attachments {
-				if attachment == nil {
-					continue
-				}
-				attachmentURL := attachment.URL
-				if attachmentURL == "" {
-					attachmentURL = attachment.ProxyURL
-				}
-				media = append(media, attachmentURL)
-			}
 			result[len(msgs)-1-i] = tools.ChannelHistoryMessage{
 				ID:        msg.ID,
 				Author:    author,
 				Content:   msg.Content,
-				Media:     media,
 				Timestamp: msg.Timestamp.Format("2006-01-02 15:04"),
 			}
 		}
@@ -2958,7 +2840,7 @@ func getConfigPath() string {
 	return filepath.Join(home, ".picoclaw", "config.json")
 }
 
-func runGatewayDefaultDispatch(ctx context.Context, msgBus *bus.MessageBus, agentLoop *agent.AgentLoop, jobManager *routing.JobManager, target routing.LoopTarget, inboundMediaURLRewrites *atomic.Pointer[map[string]string]) {
+func runGatewayDefaultDispatch(ctx context.Context, msgBus *bus.MessageBus, agentLoop *agent.AgentLoop, jobManager *routing.JobManager, target routing.LoopTarget) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -2970,20 +2852,13 @@ func runGatewayDefaultDispatch(ctx context.Context, msgBus *bus.MessageBus, agen
 			}
 			if jobManager != nil && jobManager.ShouldHandleChannel(msg.Channel) {
 				if err := jobManager.Submit(ctx, target, msg); err != nil && !constants.IsInternalChannel(msg.Channel) {
-					_ = msgBus.PublishOutbound(ctx, bus.OutboundMessage{Channel: msg.Channel, ChatID: msg.ChatID, Content: fmt.Sprintf("Failed to start background job: %v", err)})
+					_ = msgBus.PublishOutbound(ctx, bus.OutboundMessage{
+						Channel: msg.Channel,
+						ChatID:  msg.ChatID,
+						Content: fmt.Sprintf("Failed to start background job: %v", err),
+					})
 				}
 				continue
-			}
-			staged := msg
-			staged.Metadata = map[string]string{"message_id": msg.Metadata["message_id"] + "-" + uuid.NewString()}
-			stageErr := routing.PrepareInboundMedia(ctx, target.Workspace, &staged, currentInboundMediaRewrites(inboundMediaURLRewrites))
-			msg.Content, msg.Media = staged.Content, staged.Media
-			if stageErr != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				msg.Media = nil
-				msg.Content = strings.TrimSpace(msg.Content) + "\nAttachments could not be staged locally."
 			}
 			agentLoop.HandleInbound(ctx, msg)
 		}
@@ -3002,7 +2877,7 @@ func routingReloadTriggerPath() string {
 // routing is currently disabled, because the user may enable routing
 // at runtime and CLI addon hooks should reach addons as soon as routing
 // marker updates appear.
-func watchRoutingReload(ctx context.Context, dispatcher *routing.Dispatcher, rewrites *atomic.Pointer[map[string]string]) {
+func watchRoutingReload(ctx context.Context, dispatcher *routing.Dispatcher) {
 	triggerPath := routingReloadTriggerPath()
 	lastSeen := time.Time{}
 	if st, err := os.Stat(triggerPath); err == nil {
@@ -3046,7 +2921,6 @@ func watchRoutingReload(ctx context.Context, dispatcher *routing.Dispatcher, rew
 				}
 				dispatcher.ReplaceResolver(resolver)
 			}
-			rewrites.Store(&cfg.Routing.InboundMediaURLRewrites)
 			logger.InfoCF("routing", "route_reload_success", map[string]interface{}{
 				"mappings":   len(cfg.Routing.Mappings),
 				"dispatcher": dispatcher != nil,

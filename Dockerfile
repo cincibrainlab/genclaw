@@ -24,10 +24,6 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build \
     -o /out/sciclaw \
     ./cmd/picoclaw
 
-RUN rm -rf /src/skills/gitea-create-change-request \
-    /src/skills/gitea-move-work-item \
-    /src/skills/gitea-move-file-phase-0-to-1
-
 # ============================================================
 # Stage 2: Full runtime image
 # ============================================================
@@ -37,6 +33,7 @@ ARG TARGETARCH
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
+      bubblewrap \
       ca-certificates \
       curl \
       imagemagick \
@@ -92,7 +89,8 @@ RUN set -eux; \
       "https://github.com/quarto-dev/quarto-cli/releases/download/v${QUARTO_VERSION}/quarto-${QUARTO_VERSION}-linux-${QUARTO_ARCH}.tar.gz"; \
     printf '%s  %s\n' "${QUARTO_SHA256}" "/tmp/quarto.tgz" | sha256sum -c -; \
     tar -xzf /tmp/quarto.tgz -C /opt; \
-    ln -sf "/opt/quarto-${QUARTO_VERSION}/bin/quarto" /usr/local/bin/quarto; \
+    ln -s "/opt/quarto-${QUARTO_VERSION}" /opt/quarto; \
+    ln -sf /opt/quarto/bin/quarto /usr/local/bin/quarto; \
     curl -fsSL -o /tmp/irl \
       "https://github.com/drpedapati/irl-template/releases/download/v${IRL_VERSION}/irl-linux-${ARCH}"; \
     printf '%s  %s\n' "${IRL_SHA256}" "/tmp/irl" | sha256sum -c -; \
@@ -110,7 +108,6 @@ RUN set -eux; \
 
 # Copy binary
 COPY --from=builder /out/sciclaw /usr/local/bin/sciclaw
-COPY --chmod=0755 deploy/docker-entrypoint.sh /usr/local/bin/sciclaw-docker-entrypoint
 RUN ln -sf sciclaw /usr/local/bin/picoclaw
 
 # Copy builtin skills
@@ -120,5 +117,5 @@ COPY --from=builder /src/skills /opt/sciclaw/skills
 RUN mkdir -p /root/sciclaw/skills /root/.picoclaw && \
     cp -r /opt/sciclaw/skills/* /root/sciclaw/skills/ 2>/dev/null || true
 
-ENTRYPOINT ["sciclaw-docker-entrypoint"]
+ENTRYPOINT ["sciclaw"]
 CMD ["gateway"]

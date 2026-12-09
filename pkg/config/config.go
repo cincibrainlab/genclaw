@@ -94,10 +94,9 @@ const (
 )
 
 type RoutingConfig struct {
-	Enabled                 bool              `json:"enabled"`
-	UnmappedBehavior        string            `json:"unmapped_behavior"`
-	Mappings                []RoutingMapping  `json:"mappings"`
-	InboundMediaURLRewrites map[string]string `json:"inbound_media_url_rewrites,omitempty"`
+	Enabled          bool             `json:"enabled"`
+	UnmappedBehavior string           `json:"unmapped_behavior"`
+	Mappings         []RoutingMapping `json:"mappings"`
 }
 
 type RoutingMapping struct {

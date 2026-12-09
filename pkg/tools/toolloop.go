@@ -14,7 +14,6 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
 // ToolLoopConfig configures the tool execution loop.
@@ -82,9 +81,7 @@ func RunToolLoop(ctx context.Context, config ToolLoopConfig, messages []provider
 		}
 
 		// 3. Call LLM
-		response, _, _, err := providers.RetryChat(ctx, config.Provider, messages, providerToolDefs, config.Model, llmOpts, func(attempt providers.RetryAttempt) {
-			logger.WarnCF("toolloop", "LLM call attempt failed", map[string]any{"iteration": iteration, "attempt": attempt.Number, "error_kind": attempt.Info.Kind, "recovery_action": attempt.Decision.Action, "error": attempt.Err.Error()})
-		})
+		response, err := config.Provider.Chat(ctx, messages, providerToolDefs, config.Model, llmOpts)
 		if err != nil {
 			logger.ErrorCF("toolloop", "LLM call failed",
 				map[string]any{
@@ -139,9 +136,7 @@ func RunToolLoop(ctx context.Context, config ToolLoopConfig, messages []provider
 
 		// 7. Execute tool calls
 		for _, tc := range response.ToolCalls {
-			argsJSON, _ := json.Marshal(ToolLogArgs(tc.Name, tc.Arguments))
-			argsPreview := utils.Truncate(string(argsJSON), 200)
-			logger.InfoCF("toolloop", fmt.Sprintf("Tool call: %s(%s)", tc.Name, argsPreview),
+			logger.InfoCF("toolloop", ToolCallLogMessage(tc.Name, tc.Arguments),
 				map[string]any{
 					"tool":      tc.Name,
 					"iteration": iteration,
@@ -155,19 +150,12 @@ func RunToolLoop(ctx context.Context, config ToolLoopConfig, messages []provider
 				toolResult = ErrorResult("No tools available")
 			}
 
-			toolResult, bounded := PrepareGiteaMCPResult(config.Tools, tc.Name, toolResult, config.ToolResultMaxChars)
-			if !bounded {
-				toolResult = LimitGiteaProjectListResult(tc.Name, tc.Arguments, toolResult, config.ToolResultMaxChars)
-			}
-
 			// Determine content for LLM
 			contentForLLM := toolResult.ForLLM
 			if contentForLLM == "" && toolResult.Err != nil {
 				contentForLLM = toolResult.Err.Error()
 			}
-			if !bounded {
-				contentForLLM = truncateToolLoopContent(contentForLLM, config.ToolResultMaxChars, "tool output")
-			}
+			contentForLLM = truncateToolLoopContent(contentForLLM, config.ToolResultMaxChars, "tool output")
 
 			// Add tool result message
 			toolResultMsg := providers.Message{
