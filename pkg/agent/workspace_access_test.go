@@ -277,7 +277,7 @@ func TestWorkspaceAccessRealAgentFlight(t *testing.T) {
 }
 
 func TestWorkspaceAccessDeniedStartAndUnscopedEntrancesNeverCallProvider(t *testing.T) {
-	for _, mode := range []string{"denied", "unbound", "other workspace", "DM", "forged metadata", "recovered job", "system", "CLI", "heartbeat"} {
+	for _, mode := range []string{"denied", "unbound", "other workspace", "DM", "forged metadata", "recovered job", "system", "CLI", "direct", "heartbeat"} {
 		t.Run(mode, func(t *testing.T) {
 			fixture := liveAccessSocket(t)
 			provider := &accessFlightProvider{}
@@ -305,15 +305,19 @@ func TestWorkspaceAccessDeniedStartAndUnscopedEntrancesNeverCallProvider(t *test
 				msg.Channel = "system"
 			case "CLI":
 				msg.Channel = "cli"
+			case "direct":
+				if _, err := al.ProcessDirectWithChannel(t.Context(), "act now", "direct", "discord", "33", "99"); !errors.Is(err, workspaceaccess.ErrUnavailable) {
+					t.Fatal(err)
+				}
 			case "heartbeat":
 				if _, err := al.ProcessHeartbeat(t.Context(), "act now", "discord", "33"); !errors.Is(err, workspaceaccess.ErrUnavailable) {
 					t.Fatal(err)
 				}
 			}
-			if mode == "heartbeat" {
+			if mode == "heartbeat" || mode == "direct" {
 				requireNoProtectedOutbound(t, mb)
 				if provider.calls.Load() != 0 {
-					t.Fatal("heartbeat reached provider")
+					t.Fatalf("%s reached provider", mode)
 				}
 				return
 			}
