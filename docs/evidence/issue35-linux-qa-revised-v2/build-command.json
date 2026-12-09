@@ -1,0 +1,31 @@
+{
+  "cwd": "/Users/menzy3/projects/genclaw-35-transfers",
+  "argv": [
+    "go",
+    "test",
+    "-mod=vendor",
+    "-c",
+    "-trimpath",
+    "-o",
+    "/Users/menzy3/projects/genclaw-35-transfers/.cache/issue35-linux-qa-revised-v2/datasettransfer.test",
+    "./pkg/datasettransfer"
+  ],
+  "environment": {
+    "GOPROXY": "off",
+    "GOSUMDB": "off",
+    "GOTOOLCHAIN": "local",
+    "GOENV": "off",
+    "GOWORK": "off",
+    "GOFLAGS": "",
+    "GOTELEMETRY": "off",
+    "CGO_ENABLED": "0",
+    "GOOS": "linux",
+    "GOARCH": "arm64",
+    "GOCACHE": "/Users/menzy3/projects/genclaw-35-transfers/.cache/issue35-linux-qa-revised-v2/go-build",
+    "GOTMPDIR": "/Users/menzy3/projects/genclaw-35-transfers/.cache/issue35-linux-qa-revised-v2/go-tmp",
+    "TMPDIR": "/Users/menzy3/projects/genclaw-35-transfers/.cache/issue35-linux-qa-revised-v2/tmp",
+    "GOMODCACHE": "/Users/menzy3/projects/genclaw-35-transfers/.cache/issue35-linux-qa-revised-v2/go-mod"
+  },
+  "source_manifest_sha256": "30cb2301c21648893bc0e3a1d09e7d1ce042b3b458d7715604f647a248de09d2",
+  "started_unix": 1796757205.0551639
+}

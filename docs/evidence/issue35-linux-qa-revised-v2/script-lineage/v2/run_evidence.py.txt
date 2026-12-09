@@ -1,0 +1,7 @@
+from pathlib import Path
+
+previous = Path('/Users/menzy3/projects/genclaw-35-transfers/.cache/issue35-linux-qa-revised-v1/run_evidence.py')
+script = previous.read_text().replace('issue35-linux-qa-revised-v1', 'issue35-linux-qa-revised-v2')
+script = script.replace("'/:rw,nosuid,nodev,size=64m,mode=0755'", "'/fixture:rw,noexec,nosuid,nodev,size=64m,mode=0755'")
+script = script.replace("'--log-driver=none'", "'--shm-size=1m', '--log-driver=none'")
+exec(compile(script, str(Path(__file__)), 'exec'))

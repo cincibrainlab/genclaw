@@ -1,0 +1,87 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+root = Path('/Users/menzy3/projects/genclaw-35-transfers')
+evidence = root / '.cache/issue35-linux-qa-revised-v1'
+environment = os.environ.copy()
+environment.update({
+    'GOPROXY': 'off', 'GOSUMDB': 'off', 'GOTOOLCHAIN': 'local',
+    'GOENV': 'off', 'GOWORK': 'off', 'GOFLAGS': '', 'GOTELEMETRY': 'off',
+    'CGO_ENABLED': '0', 'GOOS': 'linux', 'GOARCH': 'arm64',
+    'GOCACHE': str(evidence / 'go-build'),
+    'GOTMPDIR': str(evidence / 'go-tmp'),
+    'TMPDIR': str(evidence / 'tmp'),
+    'GOMODCACHE': str(evidence / 'go-mod'),
+})
+for name in ['go-build', 'go-tmp', 'tmp', 'go-mod']:
+    (evidence / name).mkdir(exist_ok=True)
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+paths = sorted(set(
+    list((root / 'pkg/datasettransfer').glob('*.go'))
+    + list((root / 'pkg/workspaceaccess').glob('*.go'))
+    + [root / name for name in ['go.mod', 'go.sum', 'vendor/modules.txt',
+       'docs/dataset-transfer-boundary.md', 'AGENTS.md', '.agents/skills/ship-job/SKILL.md']]
+))
+source = {str(path.relative_to(root)): sha(path) for path in paths}
+(evidence / 'source-before.json').write_text(json.dumps(source, indent=2) + '\n')
+manifest = ''.join(f'{digest}  {name}\n' for name, digest in source.items())
+(evidence / 'source.sha256').write_text(manifest)
+command = ['go', 'test', '-mod=vendor', '-c', '-trimpath', '-o',
+           str(evidence / 'datasettransfer.test'), './pkg/datasettransfer']
+(evidence / 'build-command.json').write_text(json.dumps({
+    'cwd': str(root), 'argv': command,
+    'environment': {key: environment[key] for key in [
+        'GOPROXY', 'GOSUMDB', 'GOTOOLCHAIN', 'GOENV', 'GOWORK', 'GOFLAGS',
+        'GOTELEMETRY', 'CGO_ENABLED', 'GOOS', 'GOARCH', 'GOCACHE',
+        'GOTMPDIR', 'TMPDIR', 'GOMODCACHE']},
+    'source_manifest_sha256': sha(evidence / 'source.sha256'),
+    'started_unix': time.time(),
+}, indent=2) + '\n')
+with (evidence / 'build-output.txt').open('w') as output:
+    result = subprocess.run(command, cwd=root, env=environment,
+                            stdout=output, stderr=subprocess.STDOUT, timeout=180)
+if result.returncode:
+    raise SystemExit(result.returncode)
+listing = subprocess.run(['go', 'list', '-mod=vendor', '-deps', '-test', '-json',
+                          './pkg/datasettransfer'], cwd=root, env=environment,
+                         capture_output=True, text=True, timeout=60, check=True)
+(evidence / 'build-dependencies.jsonstream').write_text(listing.stdout)
+decoder = json.JSONDecoder()
+remaining = listing.stdout
+dependencies = {}
+while remaining.strip():
+    package, offset = decoder.raw_decode(remaining.lstrip())
+    remaining = remaining.lstrip()[offset:]
+    directory = Path(package.get('Dir', str(root)))
+    for field in ['GoFiles', 'CgoFiles', 'CFiles', 'CXXFiles', 'MFiles',
+                  'HFiles', 'FFiles', 'SFiles', 'SysoFiles', 'TestGoFiles',
+                  'XTestGoFiles', 'EmbedFiles', 'TestEmbedFiles', 'XTestEmbedFiles']:
+        for filename in package.get(field, []):
+            path = directory / filename
+            if path.is_file():
+                dependencies[str(path)] = sha(path)
+(evidence / 'dependency-source-sha256.json').write_text(
+    json.dumps(dict(sorted(dependencies.items())), indent=2) + '\n')
+after = {str(path.relative_to(root)): sha(path) for path in paths}
+(evidence / 'source-after-build.json').write_text(json.dumps(after, indent=2) + '\n')
+if source != after:
+    raise SystemExit('SOURCE CHANGED DURING BUILD: DO NOT RUN')
+binary = evidence / 'datasettransfer.test'
+binary.chmod(0o555)
+(evidence / 'binary.sha256').write_text(f'{sha(binary)}  datasettransfer.test\n')
+details = subprocess.run(['file', str(binary)], capture_output=True, text=True, check=True).stdout
+(evidence / 'binary-file.txt').write_text(details)
+version = subprocess.run(['go', 'version', '-m', str(binary)], env=environment,
+                         capture_output=True, text=True, check=True).stdout
+(evidence / 'binary-go-version.txt').write_text(version)
+print(details.strip())
+print('Binary SHA256:', sha(binary))
+print('Source manifest SHA256:', sha(evidence / 'source.sha256'))
+print('Dependency sources:', len(dependencies))
