@@ -320,7 +320,10 @@ func (jm *JobManager) resolveForClass(class JobClass, target LoopTarget) (JobRun
 func (jm *JobManager) Submit(ctx context.Context, target LoopTarget, msg bus.InboundMessage) error {
 	target = target.normalized()
 	targetKey := target.key()
-	control := parseJobControl(msg)
+	control := parsedJobControl{}
+	if !workspaceAccessProtected(msg) {
+		control = parseJobControl(msg)
+	}
 	request := classifyJobRequest(msg)
 	jobClass := request.Class
 
@@ -1382,6 +1385,9 @@ func formatJobCardAsk(record JobRecord) string {
 }
 
 func formatJobControlHint(record JobRecord) string {
+	if workspaceAccessProtected(record.Message) {
+		return ""
+	}
 	if record.State == JobStateQueued {
 		return "Reply `status` · `force` to move next · `cancel` to drop from queue"
 	}
@@ -1461,8 +1467,9 @@ func formatProgressMessage(record JobRecord) string {
 
 func formatProgressOutbound(record JobRecord) bus.OutboundMessage {
 	return bus.OutboundMessage{
-		Content: formatProgressMessage(record),
-		Embeds:  []bus.OutboundEmbed{formatProgressEmbed(record)},
+		WorkspaceIdentity: record.Message.WorkspaceIdentity,
+		Content:           formatProgressMessage(record),
+		Embeds:            []bus.OutboundEmbed{formatProgressEmbed(record)},
 	}
 }
 

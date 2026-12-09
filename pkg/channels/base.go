@@ -8,6 +8,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/workspaceaccess"
 )
 
 type Channel interface {
@@ -96,6 +97,10 @@ func (c *BaseChannel) IsAllowed(senderID string) bool {
 }
 
 func (c *BaseChannel) HandleMessage(senderID, chatID, content string, media []string, metadata map[string]string) {
+	c.handleMessage(senderID, chatID, content, media, metadata, nil)
+}
+
+func (c *BaseChannel) handleMessage(senderID, chatID, content string, media []string, metadata map[string]string, identity *workspaceaccess.Identity) {
 	// TODO(addon-hooks): emit "user_added" / "user_removed" events once
 	// first-appearance detection lands. See docs/design/addon-system-rfc.md
 	// section 4 (Hook Dispatch) — the open design question is where to store
@@ -115,13 +120,14 @@ func (c *BaseChannel) HandleMessage(senderID, chatID, content string, media []st
 	sessionKey := fmt.Sprintf("%s:%s", c.name, chatID)
 
 	msg := bus.InboundMessage{
-		Channel:    c.name,
-		SenderID:   senderID,
-		ChatID:     chatID,
-		Content:    content,
-		Media:      media,
-		SessionKey: sessionKey,
-		Metadata:   metadata,
+		WorkspaceIdentity: identity,
+		Channel:           c.name,
+		SenderID:          senderID,
+		ChatID:            chatID,
+		Content:           content,
+		Media:             media,
+		SessionKey:        sessionKey,
+		Metadata:          metadata,
 	}
 
 	// context.TODO: channel event handlers don't carry a context; the bus's
