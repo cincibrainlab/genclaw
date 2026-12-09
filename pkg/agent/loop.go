@@ -80,8 +80,9 @@ func (al *AgentLoop) SetProfileStore(store ThemeResolver) {
 type ToolProfile string
 
 const (
-	ToolProfileDefault  ToolProfile = "default"
-	ToolProfileSideLane ToolProfile = "side_lane"
+	ToolProfileDefault           ToolProfile = "default"
+	ToolProfileSideLane          ToolProfile = "side_lane"
+	ToolProfilePrivateProcessing ToolProfile = "private_processing"
 	// ToolProfileExternalReadOnly is a legacy alias for the old implicit
 	// scheduler naming. The queue-first scheduler now uses an explicit /btw
 	// side lane; new call sites should use ToolProfileSideLane.
@@ -159,12 +160,21 @@ func NewIncompleteTurnError(userMessage, reason string) error {
 }
 
 type llmIterationResult struct {
-	FinalContent string
-	Media        []bus.OutboundAttachment
-	Iterations   int
-	Usage        turnUsage
-	TurnErr      error
+	FinalContent      string
+	Media             []bus.OutboundAttachment
+	Iterations        int
+	Usage             turnUsage
+	TurnErr           error
+	PrivateCompletion privateCompletion
 }
+
+type privateCompletion struct {
+	InputRead      bool
+	FinalReply     bool
+	IterationLimit bool
+}
+
+const PrivateProcessingTextLimit = 16 << 10
 
 const codexImageGenerationToolNote = "`image_generation` (OpenAI Responses) — generate images when requested. Before choosing the output, read and follow the `image-generation` skill so the generated media preserves the user's requested final artifact."
 
@@ -194,6 +204,11 @@ var localPrefetchCitationKeywords = []string{
 // This is shared between main agent and subagents.
 func createToolRegistry(workspace string, restrict bool, cfg *config.Config, msgBus *bus.MessageBus, profile ToolProfile) *tools.ToolRegistry {
 	registry := tools.NewToolRegistry()
+	if profile == ToolProfilePrivateProcessing {
+		registry.Register(tools.NewReadFileTool(workspace, true))
+		registry.Register(tools.NewWordCountTool(workspace, true))
+		return registry
+	}
 
 	sharedWorkspace := cfg.SharedWorkspacePath()
 	sharedReadOnly := cfg.Agents.Defaults.SharedWorkspaceReadOnly
@@ -377,7 +392,12 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 	stateManager := state.NewManager(workspace)
 
 	// Create context builder and set tools registry
-	contextBuilder := NewContextBuilder(workspace, cfg.SharedWorkspacePath())
+	var contextBuilder *ContextBuilder
+	if profile == ToolProfilePrivateProcessing {
+		contextBuilder = newPrivateContextBuilder(workspace)
+	} else {
+		contextBuilder = NewContextBuilder(workspace, cfg.SharedWorkspacePath())
+	}
 	contextBuilder.SetToolsRegistry(toolsRegistry)
 	contextBuilder.SetIncludePromptToolSummaries(false)
 	// Hosted Responses tools are appended by CodexProvider, not the local
@@ -746,7 +766,7 @@ func (al *AgentLoop) processMessageWithMedia(ctx context.Context, msg bus.Inboun
 		ChatID:          msg.ChatID,
 		UserMessage:     msg.Content,
 		DefaultResponse: defaultEmptyAssistantResponse,
-		EnableSummary:   !al.toolProfile.isSideLane(),
+		EnableSummary:   !al.toolProfile.isSideLane() && al.toolProfile != ToolProfilePrivateProcessing,
 		SendResponse:    false,
 		Ephemeral:       al.toolProfile.isSideLane(),
 		OnProgress:      onProgress,
@@ -1021,6 +1041,9 @@ func (al *AgentLoop) runAgentLoop(ctx context.Context, opts processOptions) (llm
 		return llmIterationResult{}, err
 	}
 	finalContent := iterResult.FinalContent
+	if al.toolProfile == ToolProfilePrivateProcessing && (!iterResult.PrivateCompletion.InputRead || !iterResult.PrivateCompletion.FinalReply || iterResult.PrivateCompletion.IterationLimit || iterResult.TurnErr != nil) {
+		return llmIterationResult{}, errors.New("private processing incomplete")
+	}
 	iteration := iterResult.Iterations
 	usage := iterResult.Usage
 	media := iterResult.Media
@@ -1357,9 +1380,11 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 	requirement := inferCompletionRequirement(opts.UserMessage)
 	effects := newCompletionEffects()
 	var turnErr error
+	completion := privateCompletion{}
 
 	for {
 		if al.maxIterations > 0 && iteration >= al.maxIterations {
+			completion.IterationLimit = true
 			logger.WarnCF("agent", "Iteration limit reached before completion",
 				map[string]interface{}{
 					"iterations": iteration,
@@ -1513,6 +1538,7 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 		// Check if no tool calls - we're done
 		if len(response.ToolCalls) == 0 {
 			finalContent = response.Content
+			completion.FinalReply = strings.TrimSpace(response.Content) != ""
 			if trimmed := strings.TrimSpace(finalContent); trimmed != "" && looksLikeAsyncDelegationClaim(trimmed) && !asyncToolUsed {
 				if !backgroundClaimRetried {
 					backgroundClaimRetried = true
@@ -1532,6 +1558,7 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 					continue
 				}
 				finalContent = buildUngroundedAsyncClaimFallback(toolNamesExecuted)
+				completion.FinalReply = false
 			}
 			if requirement.Active() && !requirement.SatisfiedBy(effects) {
 				trimmed := strings.TrimSpace(finalContent)
@@ -1554,6 +1581,7 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 						continue
 					}
 					finalContent = buildIncompleteWorkFallback(requirement, effects, toolNamesExecuted)
+					completion.FinalReply = false
 				}
 				turnErr = &incompleteTurnError{
 					userMessage: finalContent,
@@ -1564,6 +1592,7 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 			trimmedDefault := strings.TrimSpace(opts.DefaultResponse)
 			if lastMessageToolContent != "" && (trimmedFinal == "" || (trimmedDefault != "" && trimmedFinal == trimmedDefault)) {
 				finalContent = lastMessageToolContent
+				completion.FinalReply = false
 				logger.InfoCF("agent", "Using message tool fallback content",
 					map[string]interface{}{
 						"channel":       opts.Channel,
@@ -1657,6 +1686,12 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 
 			toolStartedAt := time.Now()
 			toolResult := al.tools.ExecuteWithContext(ctx, tc.Name, tc.Arguments, opts.Channel, opts.ChatID, asyncCallback)
+			if al.toolProfile == ToolProfilePrivateProcessing && tc.Name == "read_file" && !toolResult.IsError && !toolResult.Async && len(toolResult.ForLLM) > 0 && len(toolResult.ForLLM) <= PrivateProcessingTextLimit {
+				path, _ := tc.Arguments["path"].(string)
+				if path == "input.txt" || filepath.Clean(path) == filepath.Join(al.workspace, "input.txt") {
+					completion.InputRead = true
+				}
+			}
 			toolNamesExecuted = append(toolNamesExecuted, tc.Name)
 			if toolResult.Async {
 				asyncToolUsed = true
@@ -1707,7 +1742,9 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 			if contentForLLM == "" && toolResult.Err != nil {
 				contentForLLM = toolResult.Err.Error()
 			}
-			contentForLLM = truncateWithNotice(contentForLLM, al.toolResultLLMCharLimit(), "tool output")
+			if al.toolProfile != ToolProfilePrivateProcessing || len(contentForLLM) > PrivateProcessingTextLimit {
+				contentForLLM = truncateWithNotice(contentForLLM, al.toolResultLLMCharLimit(), "tool output")
+			}
 			if localDiag != nil {
 				toolFields := map[string]interface{}{
 					"turn_id":        opts.TurnID,
@@ -1786,15 +1823,19 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 	}
 
 	return llmIterationResult{
-		FinalContent: finalContent,
-		Media:        collectedMedia,
-		Iterations:   iteration,
-		Usage:        usage,
-		TurnErr:      turnErr,
+		FinalContent:      finalContent,
+		Media:             collectedMedia,
+		Iterations:        iteration,
+		Usage:             usage,
+		TurnErr:           turnErr,
+		PrivateCompletion: completion,
 	}, nil
 }
 
 func (al *AgentLoop) toolResultLLMCharLimit() int {
+	if al.toolProfile == ToolProfilePrivateProcessing {
+		return PrivateProcessingTextLimit
+	}
 	if al.localMode {
 		return localToolResultMaxChars
 	}

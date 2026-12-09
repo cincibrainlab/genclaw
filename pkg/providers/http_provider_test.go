@@ -159,3 +159,18 @@ func TestCreateProvider_PrefixedOpenAIModelFallsBackToOpenRouterWhenDirectUnavai
 		t.Fatalf("provider type=%T want *HTTPProvider or *CodexProvider", provider)
 	}
 }
+
+func TestPHILocalConfigNeverFallsBackToCloud(t *testing.T) {
+	for _, local := range [][2]string{{"", ""}, {"ollama", ""}, {"", "synthetic"}, {"ollama", "   "}, {"unapproved", "synthetic"}, {"mlx", "synthetic"}} {
+		cfg := config.DefaultConfig()
+		cfg.Agents.Defaults.Mode = config.ModePhi
+		cfg.Agents.Defaults.LocalBackend = local[0]
+		cfg.Agents.Defaults.LocalModel = local[1]
+		cfg.Providers.OpenAI.APIKey = "synthetic-cloud-key"
+		cfg.Agents.Defaults.Model = "openai/gpt-4o"
+		provider, err := CreateProvider(cfg)
+		if err == nil || provider != nil {
+			t.Fatalf("local config %q yielded %T, %v; no cloud fallback permitted", local, provider, err)
+		}
+	}
+}

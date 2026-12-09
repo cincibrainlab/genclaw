@@ -21,6 +21,8 @@ const (
 	EventRouteMentionSkip = "route_mention_skip"
 )
 
+const phiAdmissionBlocked = "PHI chat admission disabled: separate processing process, state, approved peers and trusted connector authorization are not configured"
+
 type Decision struct {
 	Event        string
 	Allowed      bool
@@ -111,7 +113,15 @@ func NewResolver(cfg *config.Config) (*Resolver, error) {
 	return r, nil
 }
 
-func (r *Resolver) Resolve(msg bus.InboundMessage) Decision {
+func (r *Resolver) Resolve(msg bus.InboundMessage) (decision Decision) {
+	defer func() {
+		if decision.Runtime.normalized().Mode == config.ModePhi {
+			decision.Allowed = false
+			decision.Event = EventRouteDeny
+			decision.Reason = phiAdmissionBlocked
+			decision.SessionKey = ""
+		}
+	}()
 	channel := msg.Channel
 	chatID := msg.ChatID
 	enforceSender := true

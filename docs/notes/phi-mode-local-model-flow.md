@@ -1,6 +1,8 @@
 # PHI Mode
 
-PHI Mode runs LLM inference locally on your machine via [Ollama](https://ollama.com) instead of sending requests to cloud providers. No data leaves your machine. This is useful for working with Protected Health Information (PHI), air-gapped environments, or reducing cloud API costs.
+PHI Mode runs LLM inference locally on your machine via [Ollama](https://ollama.com) instead of sending requests to cloud providers. Local inference; tool/network controls are separate. Mode selection does not restrict tool egress, authenticate senders, or approve PHI use.
+
+**PHI chat admission is disabled:** the shared routing process cannot provide separate PHI/public processes and state. A separate restricted processor, exact approved service peers, trusted sender/workspace authorization with revocation, and a non-sensitive output connector require site implementation and synthetic Linux verification. Standalone local inference remains available for non-sensitive inputs; it is not PHI-ready.
 
 ## Requirements
 
@@ -21,72 +23,16 @@ sciclaw modes status       # confirm PHI mode is active
 
 That is it. The setup command detects your hardware, selects an appropriate model, pulls it, runs a warmup check, and switches to PHI mode.
 
-## Two Ways to Use PHI Mode
+## Chat admission is temporarily unavailable
 
-You can use PHI Mode at two levels:
+Global `phi` disables gateway chat admission, including internal messages and
+background jobs. A per-room `phi` mapping is saved configuration only: that room
+is denied, while public rooms keep their ordinary behavior. Do not route patient
+material to chat or switch a sensitive workspace to cloud to bypass the denial.
 
-1. **Global PHI mode** (all chats use local inference)
-2. **Per-room PHI routing** (only selected rooms use local inference)
-
-Use **global PHI mode** when your whole workflow must stay local.  
-Use **per-room PHI routing** when you want a mix (for example: patient channel = local, general channel = cloud).
-
-## Per-Room PHI Routing (TUI-first)
-
-This is the easiest path for non-technical users.
-
-1. Run `sciclaw app`.
-2. Open the **Routing** tab.
-3. Select the room mapping you want to change.
-4. Press **`m`** (**AI Mode**).
-5. Choose:
-   - Mode: `phi`
-   - Backend: `ollama`
-   - Model: keep suggested default (or choose a different Qwen 3.5 size)
-6. Confirm, then press **`R`** to apply live.
-
-That room now uses local PHI inference, while other rooms can keep using default/cloud mode.
-
-### Return a Room to Default/Cloud
-
-From the same **Routing** tab:
-
-1. Select the room
-2. Press **`m`**
-3. Set mode to `default` (or `cloud`)
-4. Press **`R`** to apply
-
-### Optional CLI Equivalent
-
-Only needed for automation/scripts:
-
-```bash
-# Force one room to local PHI
-sciclaw routing set-runtime \
-  --channel discord \
-  --chat-id 123456789012345678 \
-  --mode phi \
-  --local-backend ollama \
-  --local-model qwen3.5:4b \
-  --local-preset balanced
-
-# Return that room to inherited default behavior
-sciclaw routing set-runtime \
-  --channel discord \
-  --chat-id 123456789012345678 \
-  --mode default
-
-# Validate and reload routing after scripted changes
-sciclaw routing validate
-sciclaw routing reload
-
-# Explain why a message did or did not route
-sciclaw routing explain \
-  --channel discord \
-  --chat-id 123456789012345678 \
-  --sender 987654321098765432 \
-  --mention
-```
+For non-sensitive standalone CLI experiments, configure the local backend and
+use `sciclaw agent -m "Summarize this synthetic example"`. This is local inference,
+not an approved PHI environment. Tools may still use the network.
 
 ## CLI Commands
 
@@ -129,7 +75,7 @@ Run a local-only quality check against the configured PHI backend/model. This ex
 2. strict JSON response
 3. tool-call round trip
 
-Use it after switching models, after an Ollama upgrade, or when a local room feels unreliable:
+Use it after switching models, after an Ollama upgrade, or for non-sensitive standalone evaluation:
 
 ```bash
 sciclaw modes phi-eval
@@ -150,7 +96,7 @@ The setup command matches your hardware to one of these profiles and selects a d
 | CPU-only 16GB+ | Any | None | 16GB+ RAM | qwen3.5:4b |
 | CPU-only <16GB | Any | None | 6-15GB RAM | qwen3.5:2b |
 
-CPU-only local mode is supported, but it should usually be treated as the slower fallback lane for lighter private work rather than the same interactive experience you get on Apple Silicon or GPU-backed machines.
+CPU-only local mode is supported, but it should usually be treated as the slower fallback lane for lighter non-sensitive work rather than the same interactive experience you get on Apple Silicon or GPU-backed machines.
 
 ## Presets
 
@@ -194,7 +140,7 @@ Environment variables take precedence over config file values.
 
 ## Switching Between Modes
 
-Switching back to cloud mode is instant:
+For non-sensitive work only, switching back to cloud mode selects a cloud provider; it does not migrate PHI safely:
 
 ```bash
 sciclaw modes set cloud
@@ -206,13 +152,11 @@ Your PHI configuration (backend, model, preset) is preserved. When you switch ba
 sciclaw modes set phi
 ```
 
-### Global vs Per-Room: Quick Decision
+### Global vs per-room configuration
 
-| If you want... | Use |
-|---|---|
-| Everything local on this machine | `modes set phi` (global PHI mode) |
-| Only one or two channels local | Routing tab `AI Mode` = `phi` for those channels |
-| Most channels cloud, occasional local/private channel | Keep global `cloud`, route only private channels to `phi` |
+Neither setting enables PHI chat. Global PHI denies all gateway admission;
+per-room PHI denies that room. Standalone local inference remains available
+only for non-sensitive experiments. Cloud mode is not a safe fallback for PHI.
 
 ## Troubleshooting
 
@@ -229,11 +173,11 @@ Start the Ollama service:
 
 ### Room set to PHI but still not responding
 
-Check three things in order:
-
-1. `sciclaw modes phi-status` shows Ollama healthy and model ready.
-2. In the Routing tab, the room shows **AI mode: phi** and valid local model/backend.
-3. Apply routing changes with **`R`** after editing runtime settings.
+PHI chat admission is disabled intentionally. A healthy Ollama backend, model
+installation or routing reload cannot remove this denial. Operators need the
+separate processing boundary and trusted access/output integration described in
+`deploy/processing/README.md`; do not troubleshoot it by sending sensitive data
+to a public room. Backend health checks apply only to non-sensitive standalone use.
 
 ### Slow first response
 
@@ -241,7 +185,7 @@ The first inference after starting Ollama (or after the model has been unloaded 
 
 ### Tool calling quality
 
-Qwen 3.5 models support tool calling, but quality may vary compared to cloud models. If you find tool use unreliable for a particular task, switch to cloud mode for that session:
+Qwen 3.5 models support tool calling, but quality may vary compared to cloud models. If you find tool use unreliable for a particular task, use cloud only for a separate non-sensitive session:
 
 ```bash
 sciclaw modes set cloud

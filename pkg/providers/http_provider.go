@@ -494,8 +494,8 @@ func explicitProviderFromModel(model string) string {
 }
 
 func createLocalProvider(cfg *config.Config) (LLMProvider, error) {
-	backend := cfg.Agents.Defaults.LocalBackend
-	model := cfg.Agents.Defaults.LocalModel
+	backend := strings.TrimSpace(cfg.Agents.Defaults.LocalBackend)
+	model := strings.TrimSpace(cfg.Agents.Defaults.LocalModel)
 
 	if backend == "" || model == "" {
 		return nil, fmt.Errorf("PHI mode requires local_backend and local_model to be configured; run: sciclaw modes phi-setup")
