@@ -79,12 +79,13 @@ type jobStore struct {
 }
 
 type activeJob struct {
-	mu     sync.RWMutex
-	record JobRecord
-	cancel context.CancelFunc
-	ctx    context.Context
-	target LoopTarget
-	msg    bus.InboundMessage
+	mu             sync.RWMutex
+	record         JobRecord
+	lastProgressAt time.Time
+	cancel         context.CancelFunc
+	ctx            context.Context
+	target         LoopTarget
+	msg            bus.InboundMessage
 }
 
 type targetActiveJobs struct {
@@ -236,6 +237,8 @@ type JobManager struct {
 	active          map[string]*targetActiveJobs
 	counter         uint64
 	recoveryStarted bool
+	draining        bool
+	inFlight        int
 	prepareInbound  func(context.Context, *bus.InboundMessage) error
 }
 
@@ -318,6 +321,7 @@ func (jm *JobManager) Start(ctx context.Context) {
 			if job := set.popQueuedWrite(); job != nil {
 				set.write = job
 				recovered = append(recovered, job)
+				jm.inFlight++
 			}
 		}
 		for _, job := range set.snapshotAll() {
@@ -380,6 +384,10 @@ func (jm *JobManager) Submit(ctx context.Context, target LoopTarget, msg bus.Inb
 		jm.mu.Unlock()
 		return jm.handleControl(ctx, msg, targetKey, knownJobs, control)
 	}
+	if jm.draining {
+		jm.mu.Unlock()
+		return ErrDraining
+	}
 	if jm.admissionEnabled() {
 		if strings.TrimSpace(msg.SenderID) == "" {
 			jm.mu.Unlock()
@@ -411,6 +419,7 @@ func (jm *JobManager) Submit(ctx context.Context, target LoopTarget, msg bus.Inb
 	if jobClass == JobClassWrite && activeSet.write == nil && len(activeSet.queuedWrites) > 0 {
 		recoveredWrite = activeSet.popQueuedWrite()
 		activeSet.write = recoveredWrite
+		jm.inFlight++
 	}
 
 	jobID, shortID := jm.nextJobID()
@@ -467,6 +476,11 @@ func (jm *JobManager) Submit(ctx context.Context, target LoopTarget, msg bus.Inb
 	default:
 		activeSet.set(jobClass, active)
 		startImmediately = true
+	}
+	jm.inFlight++
+	defer jm.finishInFlight()
+	if startImmediately {
+		jm.inFlight++
 	}
 	jm.mu.Unlock()
 
@@ -785,6 +799,11 @@ func (jm *JobManager) cancelQueuedJob(targetKey, jobID string) (JobRecord, error
 		jm.mu.Unlock()
 		return JobRecord{}, fmt.Errorf("No queued sciClaw job matches %s.", jobID)
 	}
+	jm.inFlight++
+	defer jm.finishInFlight()
+	if job.cancel != nil {
+		defer job.cancel()
+	}
 	record := job.update(func(record *JobRecord) {
 		record.State = JobStateCancelled
 		record.Phase = "cancelled"
@@ -814,9 +833,6 @@ func (jm *JobManager) cancelQueuedJob(targetKey, jobID string) (JobRecord, error
 	syncedQueued := jm.syncTrackedJobsProgress(context.Background(), queuedJobs...)
 	if len(syncedQueued) > 0 {
 		updatedQueued = syncedQueued
-	}
-	if job.cancel != nil {
-		job.cancel()
 	}
 	return record, nil
 }
@@ -982,6 +998,7 @@ func (jm *JobManager) syncProgressRecords(ctx context.Context, records ...JobRec
 }
 
 func (jm *JobManager) runJob(ctx context.Context, target LoopTarget, msg bus.InboundMessage, active *activeJob) {
+	defer jm.finishInFlight()
 	targetKey := target.key()
 	jobClass := active.snapshot().Class
 	progress := jm.newProgressReporter(ctx, active)
@@ -995,6 +1012,7 @@ func (jm *JobManager) runJob(ctx context.Context, target LoopTarget, msg bus.Inb
 				nextWrite = activeSet.popQueuedWrite()
 				if nextWrite != nil {
 					activeSet.write = nextWrite
+					jm.inFlight++
 				}
 			}
 			if activeSet.empty() {
@@ -1016,7 +1034,12 @@ func (jm *JobManager) runJob(ctx context.Context, target LoopTarget, msg bus.Inb
 		progress.complete(JobStateCancelled, "cancelled", "Cancelled before start", ctx.Err())
 		return
 	}
+	if err := ctx.Err(); err != nil {
+		progress.complete(JobStateCancelled, "cancelled", "Cancelled before start", err)
+		return
+	}
 
+	active.markProgress()
 	progress.update(JobStateRunning, "preparing_context", "Preparing context")
 	if jm.admissionEnabled() {
 		if err := prepareInboundMedia(ctx, target.Workspace, &msg); err != nil {
@@ -1041,6 +1064,7 @@ func (jm *JobManager) runJob(ctx context.Context, target LoopTarget, msg bus.Inb
 	}
 
 	_, runErr := handler.RunJob(ctx, msg, func(phase, detail string) {
+		active.markProgress()
 		progress.throttledUpdate(phase, detail)
 	})
 

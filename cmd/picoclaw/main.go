@@ -164,7 +164,7 @@ func main() {
 	}
 
 	command := os.Args[1]
-	if shouldOfferConfigHealthRepair(command) {
+	if !(command == "gateway" && isGatewayHealthCommand(os.Args[2:])) && shouldOfferConfigHealthRepair(command) {
 		if err := maybeOfferConfigHealthRepair(); err != nil {
 			fmt.Printf("Warning: config health check failed: %v\n", err)
 		}
@@ -1428,6 +1428,13 @@ func agentDirectExitCode(err error) int {
 }
 
 func gatewayCmd() {
+	if isGatewayHealthCommand(os.Args[2:]) {
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stdout, "gateway health: unavailable")
+			os.Exit(1)
+		}
+		os.Exit(runGatewayHealthWithClock(getConfigPath(), time.Now, os.Stdout))
+	}
 	// Check for --debug flag
 	args := os.Args[2:]
 	if len(args) > 0 && strings.EqualFold(strings.TrimSpace(args[0]), "status") {
@@ -1864,12 +1871,24 @@ func gatewayCmd() {
 		fmt.Printf("Error starting channels: %v\n", err)
 	}
 
+	stopHealth, healthErr := startGatewayHealthProducer(ctx, getConfigPath(), cfg.Gateway.Health, liveGatewayHealthSource{jobs: jobManager, channels: cfg.Channels})
+	if healthErr != nil {
+		fmt.Fprintln(os.Stderr, "gateway health: unavailable")
+	} else {
+		defer stopHealth()
+	}
+
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt)
 	<-sigChan
 
 	fmt.Println("\nShutting down...")
 	cancel()
+	if stopHealth != nil {
+		if !stopHealth() {
+			fmt.Fprintln(os.Stderr, "gateway health: stop requested; publisher completion pending")
+		}
+	}
 	heartbeatService.Stop()
 	cronService.Stop()
 	if loopPool != nil {
