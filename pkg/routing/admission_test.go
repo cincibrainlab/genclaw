@@ -8,6 +8,8 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -183,6 +185,197 @@ func TestAdmissionRecoveryDrainsWithoutSubmissions(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitForNoActiveJobs(t, jm, target.key())
+		})
+	}
+}
+
+type recoveryAcceptanceRunner struct {
+	mu       sync.Mutex
+	started  chan bus.InboundMessage
+	release  chan struct{}
+	messages []bus.InboundMessage
+	running  int
+	peak     int
+}
+
+func (runner *recoveryAcceptanceRunner) HandleInbound(context.Context, bus.InboundMessage) {}
+
+func (runner *recoveryAcceptanceRunner) RunJob(ctx context.Context, message bus.InboundMessage, _ func(string, string)) (string, error) {
+	runner.mu.Lock()
+	runner.messages = append(runner.messages, message)
+	runner.running++
+	if runner.running > runner.peak {
+		runner.peak = runner.running
+	}
+	runner.mu.Unlock()
+	defer func() {
+		runner.mu.Lock()
+		runner.running--
+		runner.mu.Unlock()
+	}()
+	runner.started <- message
+	select {
+	case <-runner.release:
+		return "done", nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestAdmissionRecoveryMultipleTargetsWithStartupCancellation(test *testing.T) {
+	for _, scenario := range []string{"drain", "cancel_waiting", "cancelled_start"} {
+		test.Run(scenario, func(test *testing.T) {
+			limit := 2
+			cfg := config.JobsConfig{MaxConcurrent: 1, MaxQueued: &limit, MaxQueuedPerUser: &limit}
+			storePath := filepathJoin(test.TempDir(), "jobs.json")
+			store, err := newJobStore(storePath)
+			if err != nil {
+				test.Fatal(err)
+			}
+			targets := make([]LoopTarget, 3)
+			originals := make(map[string]JobRecord)
+			for targetIndex := range targets {
+				targets[targetIndex] = LoopTarget{Workspace: test.TempDir()}.normalized()
+				for jobIndex := 0; jobIndex < 4; jobIndex++ {
+					jobID := fmt.Sprintf("saved-%d-%d", targetIndex, jobIndex)
+					record := JobRecord{
+						ID: jobID, ShortID: fmt.Sprintf("%05d", targetIndex*4+jobIndex),
+						State: JobStateQueued, Class: JobClassWrite, Phase: "queued",
+						Channel: "discord", ChatID: "room", Workspace: targets[targetIndex].Workspace,
+						TargetKey: targets[targetIndex].key(), Runtime: targets[targetIndex].Runtime,
+						StartedAt: int64(jobIndex + 1), StatusMessageID: "card-" + jobID,
+						Message: bus.InboundMessage{Channel: "discord", ChatID: "room", SessionKey: "discord:room", SenderID: "alice", Content: jobID, Metadata: map[string]string{"message_id": jobID}},
+					}
+					originals[jobID] = record
+					if err := store.Save(record); err != nil {
+						test.Fatal(err)
+					}
+				}
+			}
+			runner := &recoveryAcceptanceRunner{started: make(chan bus.InboundMessage, len(originals)), release: make(chan struct{})}
+			manager, err := NewJobManager(storePath, cfg, nil, nil, func(LoopTarget) (JobRunner, error) { return runner, nil })
+			if err != nil {
+				test.Fatal(err)
+			}
+			var preparationMu sync.Mutex
+			var prepared []string
+			manager.SetInboundPreparer(func(_ context.Context, message *bus.InboundMessage) error {
+				preparationMu.Lock()
+				defer preparationMu.Unlock()
+				prepared = append(prepared, message.Content)
+				return nil
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if scenario == "cancelled_start" {
+				cancel()
+			}
+			manager.Start(ctx)
+			manager.Start(ctx)
+			firstID := ""
+			if scenario != "cancelled_start" {
+				select {
+				case message := <-runner.started:
+					firstID = message.Content
+				case <-time.After(2 * time.Second):
+					test.Fatal("recovery never started a runner")
+				}
+				manager.mu.Lock()
+				activeTargets := len(manager.active)
+				promoted, waiting := 0, 0
+				for _, activeSet := range manager.active {
+					if activeSet.write != nil {
+						promoted++
+					}
+					waiting += len(activeSet.queuedWrites)
+				}
+				manager.mu.Unlock()
+				if activeTargets != 3 || promoted != 3 || waiting != 9 || len(manager.semaphore) != 1 {
+					test.Fatalf("recovery did not contend across targets: targets=%d promoted=%d waiting=%d semaphore=%d", activeTargets, promoted, waiting, len(manager.semaphore))
+				}
+				runner.mu.Lock()
+				runs := len(runner.messages)
+				runner.mu.Unlock()
+				if runs != 1 {
+					test.Fatalf("semaphore allowed %d blocked runners", runs)
+				}
+			}
+			if scenario == "drain" {
+				close(runner.release)
+			} else {
+				cancel()
+			}
+			for _, target := range targets {
+				waitForNoActiveJobs(test, manager, target.key())
+			}
+			manager.mu.Lock()
+			remainingTargets := len(manager.active)
+			manager.mu.Unlock()
+			if remainingTargets != 0 || len(manager.semaphore) != 0 {
+				test.Fatalf("stranded active targets=%d semaphore=%d", remainingTargets, len(manager.semaphore))
+			}
+			runner.mu.Lock()
+			messages := append([]bus.InboundMessage(nil), runner.messages...)
+			peak := runner.peak
+			runner.mu.Unlock()
+			wantRuns := len(originals)
+			if scenario == "cancel_waiting" {
+				wantRuns = 1
+			} else if scenario == "cancelled_start" {
+				wantRuns = 0
+			}
+			if len(messages) != wantRuns {
+				test.Errorf("recovered runner calls=%d want %d; waiting jobs ran after startup cancellation: %+v", len(messages), wantRuns, messages)
+			}
+			if peak > 1 {
+				test.Errorf("recovery exceeded semaphore concurrency: %d", peak)
+			}
+			preparationMu.Lock()
+			preparationCount := len(prepared)
+			preparationMu.Unlock()
+			if preparationCount != wantRuns {
+				test.Errorf("preparation calls=%d want %d", preparationCount, wantRuns)
+			}
+			seen := make(map[string]bool)
+			lastByTarget := make(map[string]int64)
+			for _, message := range messages {
+				original, exists := originals[message.Content]
+				if !exists || seen[message.Content] || !reflect.DeepEqual(message, original.Message) {
+					test.Errorf("recovery duplicated or changed inbound identity: %+v", message)
+				}
+				if original.StartedAt <= lastByTarget[original.TargetKey] {
+					test.Errorf("recovery violated per-target FIFO for %s", original.ID)
+				}
+				lastByTarget[original.TargetKey] = original.StartedAt
+				seen[message.Content] = true
+			}
+			reloaded, err := newJobStore(storePath)
+			if err != nil {
+				test.Fatal(err)
+			}
+			records, err := reloaded.All()
+			if err != nil {
+				test.Fatal(err)
+			}
+			if len(records) != len(originals) {
+				test.Fatalf("persisted recovery records=%d want %d", len(records), len(originals))
+			}
+			for _, record := range records {
+				original, exists := originals[record.ID]
+				if !exists || record.ShortID != original.ShortID || record.StatusMessageID != original.StatusMessageID || record.TargetKey != original.TargetKey || record.StartedAt != original.StartedAt || !reflect.DeepEqual(record.Message, original.Message) {
+					test.Errorf("persisted queue identity changed: %+v", record)
+				}
+				wantState := JobStateDone
+				if scenario != "drain" {
+					wantState = JobStateCancelled
+				}
+				if record.State != wantState {
+					test.Errorf("persisted %s state=%s want %s", record.ID, record.State, wantState)
+				}
+				if scenario != "drain" && record.ID != firstID && record.Detail != "Cancelled before start" {
+					test.Errorf("waiting job %s crossed start boundary: %s", record.ID, record.Detail)
+				}
+			}
 		})
 	}
 }
