@@ -41,6 +41,7 @@ ARG TARGETARCH
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
+      bubblewrap \
       ca-certificates \
       curl \
       imagemagick \
@@ -96,7 +97,8 @@ RUN set -eux; \
       "https://github.com/quarto-dev/quarto-cli/releases/download/v${QUARTO_VERSION}/quarto-${QUARTO_VERSION}-linux-${QUARTO_ARCH}.tar.gz"; \
     printf '%s  %s\n' "${QUARTO_SHA256}" "/tmp/quarto.tgz" | sha256sum -c -; \
     tar -xzf /tmp/quarto.tgz -C /opt; \
-    ln -sf "/opt/quarto-${QUARTO_VERSION}/bin/quarto" /usr/local/bin/quarto; \
+    ln -s "/opt/quarto-${QUARTO_VERSION}" /opt/quarto; \
+    ln -sf /opt/quarto/bin/quarto /usr/local/bin/quarto; \
     curl -fsSL -o /tmp/irl \
       "https://github.com/drpedapati/irl-template/releases/download/v${IRL_VERSION}/irl-linux-${ARCH}"; \
     printf '%s  %s\n' "${IRL_SHA256}" "/tmp/irl" | sha256sum -c -; \
