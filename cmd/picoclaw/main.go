@@ -183,6 +183,14 @@ func main() {
 			}
 		}
 	}
+	if command == "paths" && len(os.Args) == 3 && os.Args[2] == "skills" {
+		if err := paths.ValidateHomes(); err != nil {
+			fmt.Fprintln(os.Stderr, "Invalid application directories")
+			os.Exit(1)
+		}
+		fmt.Println(paths.GlobalSkillsDir())
+		return
+	}
 	if !paths.LegacyRuntime() && shouldOfferConfigHealthRepair(command) && !(command == "agent" && agentJSONRequested(os.Args[2:])) {
 		if err := maybeOfferConfigHealthRepair(); err != nil {
 			fmt.Printf("Warning: config health check failed: %v\n", err)

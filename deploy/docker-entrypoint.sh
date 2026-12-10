@@ -1,9 +1,10 @@
 #!/bin/sh
 set -eu
 
-mkdir -p /root/sciclaw/skills
+skills_dir=$(sciclaw paths skills)
+mkdir -p "$skills_dir"
 for skill in gitea-create-change-request gitea-move-work-item gitea-move-file-phase-0-to-1; do
-  dir="/root/sciclaw/skills/$skill"
+  dir="$skills_dir/$skill"
   if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
     echo "Warning: workspace skill $dir is a symlink or non-directory; preserving it without seeding." >&2
     continue
@@ -24,7 +25,7 @@ for skill in gitea-create-change-request gitea-move-work-item gitea-move-file-ph
   fi
 done
 
-if [ -e /root/sciclaw/skills/move-task-phase-0-to-1 ] || [ -L /root/sciclaw/skills/move-task-phase-0-to-1 ]; then
+if [ -e "$skills_dir/move-task-phase-0-to-1" ] || [ -L "$skills_dir/move-task-phase-0-to-1" ]; then
   echo "Warning: legacy workspace skill move-task-phase-0-to-1 may use obsolete MCP tools. Review and update or retire it; it has been preserved." >&2
 fi
 

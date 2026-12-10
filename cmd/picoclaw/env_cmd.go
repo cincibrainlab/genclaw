@@ -125,7 +125,7 @@ func dockerCmd() {
 }
 
 func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) ([]string, error) {
-	stateTarget := "/root/.sciclaw"
+	stateTarget := "/root/.genclaw"
 	if paths.LegacyRuntime() {
 		stateTarget = "/root/.picoclaw"
 	}
@@ -165,13 +165,13 @@ func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) 
 		args = append(args, "-v", source+":"+target)
 		return nil
 	}
-	if err := add(userHome, "/root/sciclaw"); err != nil {
+	if err := add(userHome, "/root/genclaw"); err != nil {
 		return nil, err
 	}
 	if err := add(stateHome, stateTarget); err != nil {
 		return nil, err
 	}
-	if userHome != "/root/sciclaw" {
+	if userHome != "/root/genclaw" {
 		if err := add(userHome, userHome); err != nil {
 			return nil, err
 		}

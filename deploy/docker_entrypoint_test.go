@@ -14,7 +14,7 @@ func TestDockerLayoutMatchesConfiguredRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"SCICLAW_HOME=/root/sciclaw", "SCICLAW_STATE_HOME=/root/.sciclaw"} {
+	for _, value := range []string{"/root/genclaw/profile", "/root/.genclaw"} {
 		if !strings.Contains(string(dockerfile), value) {
 			t.Errorf("Dockerfile missing %s", value)
 		}
@@ -30,7 +30,7 @@ func TestDockerLayoutMatchesConfiguredRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(compose), "${SCICLAW_CONFIG_PATH:-./config/config.json}:${SCICLAW_CONTAINER_STATE_ROOT:-/root/.sciclaw}/config.json:ro") != 2 {
+	if strings.Count(string(compose), "${SCICLAW_CONFIG_PATH:-./config/config.json}:${SCICLAW_CONTAINER_STATE_ROOT:-/root/.genclaw}/config.json:ro") != 2 {
 		t.Fatalf("compose must mount the selected config for both services: %s", compose)
 	}
 }
@@ -40,7 +40,7 @@ func TestDockerComposeSupportsLegacyLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"${SCICLAW_CONTAINER_STATE_ROOT:-/root/.sciclaw}/config.json", "${SCICLAW_CONTAINER_STATE_ROOT:-/root/.sciclaw}", "${SCICLAW_CONTAINER_WORKSPACE:-/root/sciclaw/workspaces/default}"} {
+	for _, want := range []string{"${SCICLAW_CONTAINER_STATE_ROOT:-/root/.genclaw}/config.json", "${SCICLAW_CONTAINER_STATE_ROOT:-/root/.genclaw}", "${SCICLAW_CONTAINER_WORKSPACE:-/root/genclaw/workspaces/default}"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("missing selectable mount %s", want)
 		}
@@ -117,7 +117,7 @@ func TestDockerEntrypointPreservesWorkspaceSkills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entrypoint := strings.ReplaceAll(string(script), "/root/sciclaw/skills", workspace)
+	entrypoint := strings.ReplaceAll(string(script), "$(sciclaw paths skills)", workspace)
 	entrypoint = strings.ReplaceAll(entrypoint, "/opt/sciclaw/skills", builtin)
 	entrypointPath := filepath.Join(tmp, "entrypoint.sh")
 	write(entrypointPath, entrypoint, 0755)
@@ -207,7 +207,7 @@ func TestDockerEntrypointPreservesNonDirectorySkillEntries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			content := strings.ReplaceAll(string(script), "/root/sciclaw/skills", workspace)
+			content := strings.ReplaceAll(string(script), "$(sciclaw paths skills)", workspace)
 			content = strings.ReplaceAll(content, "/opt/sciclaw/skills", builtin)
 			content = strings.Replace(content, "exec sciclaw \"$@\"", "exit 0", 1)
 			path := filepath.Join(tmp, "entrypoint.sh")
@@ -279,7 +279,7 @@ func TestDockerEntrypointPreservesConcurrentSkillCreation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entrypoint := strings.ReplaceAll(string(script), "/root/sciclaw/skills", workspace)
+	entrypoint := strings.ReplaceAll(string(script), "$(sciclaw paths skills)", workspace)
 	entrypoint = strings.ReplaceAll(entrypoint, "/opt/sciclaw/skills", builtin)
 	entrypoint = strings.Replace(entrypoint, "exec sciclaw \"$@\"", "exit 0", 1)
 	path := filepath.Join(tmp, "entrypoint.sh")
@@ -311,7 +311,7 @@ func TestDockerEntrypointFailsOnIncompleteSkillCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entrypoint := strings.ReplaceAll(string(script), "/root/sciclaw/skills", workspace)
+	entrypoint := strings.ReplaceAll(string(script), "$(sciclaw paths skills)", workspace)
 	entrypoint = strings.Replace(entrypoint, "exec sciclaw \"$@\"", "exit 0", 1)
 	path := filepath.Join(tmp, "entrypoint.sh")
 	if err := os.WriteFile(path, []byte(entrypoint), 0755); err != nil {
