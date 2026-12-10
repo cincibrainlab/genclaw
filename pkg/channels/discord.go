@@ -953,21 +953,6 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 	hasDirectMention := isMention
 	replyToBot := false
 
-	// DEBUG: Log all incoming messages to trace mention detection
-	logger.InfoCF("discord", "Mention detection start", map[string]any{
-		"content_preview": utils.Truncate(m.Content, 100),
-		"mentions_count":  len(m.Mentions),
-		"mention_roles":   len(m.MentionRoles),
-		"bot_user_id":     c.botUserID,
-		"guild_id":        m.GuildID,
-		"channel_id":      m.ChannelID,
-		"message_id":      m.ID,
-		"sender_id":       senderID,
-		"has_msg_ref":     m.MessageReference != nil,
-		"has_ref_msg":     m.ReferencedMessage != nil,
-		"is_edit":         editOnly,
-	})
-
 	if !isMention {
 		// Check direct user mentions
 		for _, u := range m.Mentions {
@@ -1001,6 +986,12 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 				replyToBot = true
 			}
 		}
+	}
+
+	// Protected rooms use the connector's authoritative channel binding.
+	// A grant from an older verifier without a channel kind stays mention-only.
+	if identity != nil && !identity.RespondsWithoutMention() && !hasDirectMention && !replyToBot {
+		return
 	}
 
 	// For edits, only process if the edited message mentions the bot.

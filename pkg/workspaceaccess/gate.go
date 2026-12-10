@@ -32,6 +32,21 @@ type Identity struct {
 	GuildID     string `json:"guild_id"`
 	ChannelID   string `json:"channel_id"`
 	WorkspaceID string `json:"workspace_id,omitempty"`
+	ChannelKind string `json:"-"`
+}
+
+// RespondsWithoutMention reports whether the verified workspace room is open
+// to ordinary messages. Missing and unknown kinds require explicit invocation.
+func (i *Identity) RespondsWithoutMention() bool {
+	if i == nil {
+		return false
+	}
+	switch i.ChannelKind {
+	case "ask", "draft", "check":
+		return true
+	default:
+		return false
+	}
 }
 
 type Gate struct {
@@ -87,12 +102,14 @@ func (g *Gate) Authorize(ctx context.Context, identity Identity) (Identity, erro
 	}
 	var grant struct {
 		WorkspaceID string `json:"workspace_id"`
+		ChannelKind string `json:"channel_kind"`
 	}
 	if err := g.request(ctx, "/v1/authorize", identity, &grant, maxResponseBytes); err != nil || !workspaceID(grant.WorkspaceID) ||
 		(identity.WorkspaceID != "" && identity.WorkspaceID != grant.WorkspaceID) {
 		return Identity{}, ErrUnavailable
 	}
 	identity.WorkspaceID = grant.WorkspaceID
+	identity.ChannelKind = grant.ChannelKind
 	return identity, nil
 }
 
