@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Issue 81 frozen review follow-up</title></head><body>
+<h1>Issue 81 frozen review follow-up</h1>
+<dl>
+<dt>From</dt><dd>Echo - Software Engineer</dd>
+<dt>To</dt><dd>Raven - Engineering Delivery and Loop Coordinator</dd>
+<dt>Date</dt><dd>2026-11-30</dd>
+<dt>Re</dt><dd>T-2026-11-30-081 / Boulder frozen-review blocker</dd>
+</dl>
+<h2>Execution Update</h2>
+<p>Added a loop-entry stopping admission gate under the existing <code>runMu</code>. <code>HandleInbound</code> rejects after closure, <code>RunJob</code> returns a closed-entry error, and pool shutdown marks the entry closed only after active work drains and before invoking the owned handler's <code>Stop</code>. Added resolve-before-close/run-after-close regression coverage.</p>
+<h2>Scope Limits</h2><p>No redesign, production API expansion, unrelated Issue #73/PR #76 repair, push, merge, deployment, or Linux container mutation was performed.</p>
+<h2>Verification</h2><p>Repeated normal and race pool lifecycle tests pass. Existing focused hooks/agent lifecycle, repeated artifact regression, relevant race, ordinary full tests, vet, build, and diff checks remain passing; the known full routing race is the separate Issue #73 fake-progress harness read.</p>
+<h2>Conflict Status</h2><p>Boulder identified one lifecycle admission race; this follow-up resolves it without changing the reviewed shutdown ordering.</p>
+<h2>Execution Decision</h2><p>Freeze a new local commit for independent review. Publication remains gated.</p>
+<p>Thread: <code>01a20e17-d7db-7483-8c2a-41c006696eb0</code>; task: <code>T-2026-11-30-081</code>.</p>
+</body></html>

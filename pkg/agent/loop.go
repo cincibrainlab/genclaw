@@ -61,12 +61,14 @@ type AgentLoop struct {
 	recallMaxChars  int
 	discordRecallFn func(query, sessionKey string, topK, maxChars int) ([]discordarchive.RecallHit, error)
 	hooks           *hooks.Dispatcher
+	auditSink       interface{ Close() error }
 	hookAuditPath   string
 	localMode       bool
 	localBackend    string
 	toolProfile     ToolProfile
 	turnCounter     uint64
 	running         atomic.Bool
+	stopOnce        sync.Once
 	summarizing     sync.Map // Tracks which sessions are currently being summarized
 	profileStore    ThemeResolver
 }
@@ -412,6 +414,7 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 	}
 
 	var auditSink hooks.AuditSink
+	var auditCloser interface{ Close() error }
 	if hookPolicy.AuditEnabled || hookPolicyErr != nil {
 		auditPath := filepath.Join(workspace, "hooks", "hook-events.jsonl")
 		if hookPolicyErr == nil && hookPolicy.AuditPath != "" {
@@ -422,6 +425,7 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 			logger.WarnCF("hooks", "Hook audit sink disabled: %v", map[string]interface{}{"error": err.Error()})
 		} else {
 			auditSink = sink
+			auditCloser = sink
 			hookAuditPath = sink.Path()
 		}
 	}
@@ -486,6 +490,7 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 			return discordArchiveMgr.Recall(query, sessionKey, topK, maxChars), nil
 		},
 		hooks:         hookDispatcher,
+		auditSink:     auditCloser,
 		hookAuditPath: hookAuditPath,
 		localMode:     cfg.EffectiveMode() == config.ModePhi,
 		localBackend:  strings.TrimSpace(strings.ToLower(cfg.Agents.Defaults.LocalBackend)),
@@ -564,14 +569,21 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 }
 
 func (al *AgentLoop) Stop() {
-	al.running.Store(false)
-	if al.state != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if err := al.state.Close(ctx); err != nil {
-			logger.WarnCF("state", "Failed to close state manager", map[string]interface{}{"error": err.Error()})
+	al.stopOnce.Do(func() {
+		al.running.Store(false)
+		if al.state != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := al.state.Close(ctx); err != nil {
+				logger.WarnCF("state", "Failed to close state manager", map[string]interface{}{"error": err.Error()})
+			}
 		}
-	}
+		if al.auditSink != nil {
+			if err := al.auditSink.Close(); err != nil {
+				logger.WarnCF("hooks", "Failed to close audit sink", map[string]interface{}{"error": err.Error()})
+			}
+		}
+	})
 }
 
 // HandleInbound processes one inbound message and publishes any response.

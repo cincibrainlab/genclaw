@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Issue 81 Cricket Linux QA</title></head><body>
+<h1>Issue 81 Cricket Linux QA</h1>
+<dl><dt>From</dt><dd>Cricket - QA</dd><dt>To</dt><dd>Raven - Engineering Delivery and Loop Coordinator; Echo - Software Engineer</dd><dt>Date</dt><dd>2026-11-30</dd><dt>Re</dt><dd>T-2026-11-30-081 / final scoped Linux verification</dd></dl>
+<h2>Verification</h2><p>On Go 1.25.7 linux/amd64, image digest <code>sha256:564e366a28ad1d70f460a2b97d1d299a562f08707eb0ecb24b659e5bd6c108e1</code>, focused shutdown hooks/agent/pool race tests repeated 20 times passed. Affected ordinary hooks/agent/routing/cmd/tui tests, vet, build, and diff checks passed.</p>
+<h2>Unrelated full-suite failures</h2><p>Full <code>go test ./...</code> failed in <code>addons/TestLifecycle_UpgradeStoreSetFailureRollsBackWorkingTree</code> and <code>tools/TestShellTool_TimeoutKillsChildProcess</code>, outside the touched scope. No global green claim is made.</p>
+<h2>Scope Limits</h2><p>No live gateway verification, merge, or deployment.</p>
+</body></html>

@@ -954,6 +954,9 @@ func (jm *JobManager) runJob(ctx context.Context, target LoopTarget, msg bus.Inb
 		progress.complete(JobStateFailed, "failed", "Failed to start", err)
 		return
 	}
+	if stopper, ok := handler.(interface{ Stop() }); ok {
+		defer stopper.Stop()
+	}
 
 	_, runErr := handler.RunJob(ctx, msg, func(phase, detail string) {
 		progress.throttledUpdate(phase, detail)
