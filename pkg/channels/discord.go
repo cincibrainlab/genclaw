@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +21,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/utils"
 	"github.com/sipeed/picoclaw/pkg/voice"
+	"github.com/sipeed/picoclaw/pkg/workspaceaccess"
 )
 
 const (
@@ -74,6 +76,10 @@ type DiscordChannel struct {
 	themeSetFn            func(senderID, displayName, theme string) error
 	inboundMu             sync.Mutex
 	recentInbound         map[string]inboundMessageFingerprint
+	accessGate            *workspaceaccess.Gate
+	resyncMu              sync.Mutex
+	resyncViews           map[string]map[int64]struct{}
+	resyncPending         map[string]bool
 }
 
 // SetThemeHandler sets the callback for the /theme slash command.
@@ -82,10 +88,22 @@ func (c *DiscordChannel) SetThemeHandler(fn func(senderID, displayName, theme st
 }
 
 func NewDiscordChannel(cfg config.DiscordConfig, messageBus *bus.MessageBus) (*DiscordChannel, error) {
+	gate, err := workspaceaccess.FromEnv()
+	if err != nil {
+		return nil, err
+	}
 	token := NormalizeDiscordBotToken(cfg.Token)
 	session, err := discordgo.New("Bot " + token)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create discord session: %w", err)
+	}
+	if gate != nil {
+		transport := session.Client.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		session.Client.Transport = &discordAccessTransport{base: transport, gate: gate}
+		session.Client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	// Explicitly request message-content events for gateway delivery in guild channels.
 	// DiscordGo defaults to IntentsAllWithoutPrivileged, which excludes MessageContent.
@@ -94,6 +112,7 @@ func NewDiscordChannel(cfg config.DiscordConfig, messageBus *bus.MessageBus) (*D
 	base := NewBaseChannel("discord", cfg, messageBus, cfg.AllowFrom)
 
 	return &DiscordChannel{
+		accessGate:  gate,
 		BaseChannel: base,
 		session:     session,
 		config:      cfg,
@@ -102,11 +121,11 @@ func NewDiscordChannel(cfg config.DiscordConfig, messageBus *bus.MessageBus) (*D
 		typing:      make(map[string]*typingState),
 		typingEvery: typingInterval,
 		sendMessageFn: func(channelID string, msg bus.OutboundMessage) error {
-			_, err := session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+			_, err := session.ChannelMessageSendComplex(channelID, discordMessageSend(msg), discordRequestOptions(gate, msg)...)
 			return err
 		},
 		sendProgressMessageFn: func(channelID string, msg bus.OutboundMessage) (string, error) {
-			sent, err := session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+			sent, err := session.ChannelMessageSendComplex(channelID, discordMessageSend(msg), discordRequestOptions(gate, msg)...)
 			if err != nil {
 				return "", err
 			}
@@ -119,7 +138,7 @@ func NewDiscordChannel(cfg config.DiscordConfig, messageBus *bus.MessageBus) (*D
 			return session.ChannelTyping(channelID)
 		},
 		editMessageFn: func(channelID, messageID string, msg bus.OutboundMessage) error {
-			_, err := session.ChannelMessageEditComplex(discordMessageEdit(channelID, messageID, msg))
+			_, err := session.ChannelMessageEditComplex(discordMessageEdit(channelID, messageID, msg), discordRequestOptions(gate, msg)...)
 			return err
 		},
 		interactionRespondFn: func(interaction *discordgo.Interaction, resp *discordgo.InteractionResponse) error {
@@ -236,6 +255,9 @@ func (c *DiscordChannel) SetSlashSkillCatalogCallback(cb func(channelID, guildID
 // Messages are returned in reverse chronological order (newest first) by the API;
 // the caller is responsible for reversing if chronological order is needed.
 func (c *DiscordChannel) GetChannelMessages(channelID string, limit int, beforeID string) ([]*discordgo.Message, error) {
+	if c.accessGate != nil {
+		return nil, workspaceaccess.ErrUnavailable
+	}
 	if c.session == nil {
 		return nil, fmt.Errorf("discord session not available")
 	}
@@ -290,10 +312,14 @@ func (c *DiscordChannel) Start(ctx context.Context) error {
 		"username": botUser.Username,
 		"user_id":  botUser.ID,
 	})
-	if err := c.ensureSlashCommands(); err != nil {
-		logger.WarnCF("discord", "Failed to sync Discord slash commands", map[string]any{
-			"error": err.Error(),
-		})
+	if c.accessGate == nil {
+		if err := c.ensureSlashCommands(); err != nil {
+			logger.WarnCF("discord", "Failed to sync Discord slash commands", map[string]any{
+				"error": err.Error(),
+			})
+		}
+	} else if err := c.registerResync(ctx); err != nil {
+		logger.WarnC("discord", "Could not register /resync on this gateway")
 	}
 
 	return nil
@@ -339,20 +365,11 @@ func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) erro
 	// 使用传入的 ctx 进行超时控制
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
+	msg.SendContext = sendCtx
 
 	done := make(chan error, 1)
 	go func() {
-		if len(msg.Attachments) > 0 {
-			done <- c.sendMessageWithAttachments(channelID, chunks, msg.Attachments)
-			return
-		}
-		for _, chunk := range chunks {
-			if err := c.sendMessage(channelID, bus.OutboundMessage{Channel: msg.Channel, ChatID: msg.ChatID, Content: chunk}); err != nil {
-				done <- err
-				return
-			}
-		}
-		done <- nil
+		done <- c.sendScopedMessage(sendCtx, msg, chunks)
 	}()
 
 	select {
@@ -393,6 +410,13 @@ func discordTechnicalDetails(details string) string {
 }
 
 func (c *DiscordChannel) SendOrEditProgress(ctx context.Context, chatID, messageID string, msg bus.OutboundMessage) (string, error) {
+	msg.SendContext = ctx
+	if c.accessGate != nil && msg.ChatID != chatID {
+		return "", workspaceaccess.ErrUnavailable
+	}
+	if err := c.checkOutboundAccess(ctx, msg); err != nil {
+		return "", err
+	}
 	channelID := strings.TrimSpace(chatID)
 	if channelID == "" {
 		return "", fmt.Errorf("channel ID is empty")
@@ -414,6 +438,9 @@ func (c *DiscordChannel) SendOrEditProgress(ctx context.Context, chatID, message
 	if err := c.editProgressMessage(channelID, messageID, msg); err != nil {
 		if !shouldReplaceProgressMessage(err) {
 			return "", fmt.Errorf("edit progress message: %w", err)
+		}
+		if accessErr := c.checkOutboundAccess(ctx, msg); accessErr != nil {
+			return "", accessErr
 		}
 		id, sendErr := c.sendProgressMessage(channelID, msg)
 		if sendErr != nil {
@@ -444,27 +471,7 @@ func shouldReplaceProgressMessage(err error) bool {
 }
 
 func (c *DiscordChannel) sendMessageWithAttachments(channelID string, chunks []string, attachments []bus.OutboundAttachment) error {
-	remainingChunks := append([]string(nil), chunks...)
-
-	for i, attachment := range attachments {
-		caption := ""
-		if i == 0 && len(remainingChunks) > 0 {
-			caption = remainingChunks[0]
-			remainingChunks = remainingChunks[1:]
-		}
-
-		if err := c.sendFile(channelID, caption, attachment); err != nil {
-			return err
-		}
-	}
-
-	for _, chunk := range remainingChunks {
-		if err := c.sendMessage(channelID, bus.OutboundMessage{Channel: "discord", ChatID: channelID, Content: chunk}); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return c.sendScopedMessage(c.getContext(), bus.OutboundMessage{Channel: "discord", ChatID: channelID, Attachments: attachments}, chunks)
 }
 
 // appendContent 安全地追加内容到现有文本
@@ -700,6 +707,10 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 
 func (c *DiscordChannel) handleInteractionCreate(_ *discordgo.Session, i *discordgo.InteractionCreate) {
 	if i == nil || i.Interaction == nil {
+		return
+	}
+	if c.accessGate != nil {
+		c.handleProtectedResync(i.Interaction)
 		return
 	}
 	data := i.ApplicationCommandData()
@@ -946,6 +957,17 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 		return
 	}
 
+	var identity *workspaceaccess.Identity
+	if c.accessGate != nil {
+		if m.Author.Bot {
+			return
+		}
+		bound, err := c.accessGate.Authorize(c.getContext(), workspaceaccess.Identity{SenderID: m.Author.ID, GuildID: m.GuildID, ChannelID: m.ChannelID})
+		if err != nil {
+			return
+		}
+		identity = &bound
+	}
 	senderID := m.Author.ID
 	senderName := m.Author.Username
 	if m.Author.Discriminator != "" && m.Author.Discriminator != "0" {
@@ -1040,6 +1062,11 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 	}()
 
 	for _, attachment := range m.Attachments {
+		if identity != nil {
+			if _, err := c.accessGate.Authorize(c.getContext(), *identity); err != nil {
+				return
+			}
+		}
 		isAudio := utils.IsAudioFile(attachment.Filename, attachment.ContentType)
 
 		if isAudio {
@@ -1048,6 +1075,11 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 				localFiles = append(localFiles, localPath)
 
 				transcribedText := ""
+				if identity != nil {
+					if _, err := c.accessGate.Authorize(c.getContext(), *identity); err != nil {
+						return
+					}
+				}
 				if c.transcriber != nil && c.transcriber.IsAvailable() {
 					ctx, cancel := context.WithTimeout(c.getContext(), transcriptionTimeout)
 					result, err := c.transcriber.Transcribe(ctx, localPath)
@@ -1138,7 +1170,7 @@ func (c *DiscordChannel) processIncomingMessage(_ *discordgo.Session, m *discord
 		metadata["reply_author_id"] = strings.TrimSpace(m.ReferencedMessage.Author.ID)
 	}
 
-	c.HandleMessage(senderID, m.ChannelID, content, mediaPaths, metadata)
+	c.BaseChannel.handleMessage(senderID, m.ChannelID, content, mediaPaths, metadata, identity)
 }
 
 func (c *DiscordChannel) downloadAttachment(url, filename string) string {
@@ -1154,7 +1186,7 @@ func (c *DiscordChannel) sendMessage(channelID string, msg bus.OutboundMessage) 
 	if c.session == nil {
 		return fmt.Errorf("discord session is nil")
 	}
-	_, err := c.session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+	_, err := c.session.ChannelMessageSendComplex(channelID, discordMessageSend(msg), discordRequestOptions(c.accessGate, msg)...)
 	return err
 }
 
@@ -1171,7 +1203,7 @@ func (c *DiscordChannel) sendProgressMessage(channelID string, msg bus.OutboundM
 		}
 		return "", nil
 	}
-	sent, err := c.session.ChannelMessageSendComplex(channelID, discordMessageSend(msg))
+	sent, err := c.session.ChannelMessageSendComplex(channelID, discordMessageSend(msg), discordRequestOptions(c.accessGate, msg)...)
 	if err != nil {
 		return "", err
 	}
@@ -1185,7 +1217,7 @@ func (c *DiscordChannel) editProgressMessage(channelID, messageID string, msg bu
 	if c.session == nil {
 		return fmt.Errorf("discord session is nil")
 	}
-	_, err := c.session.ChannelMessageEditComplex(discordMessageEdit(channelID, messageID, msg))
+	_, err := c.session.ChannelMessageEditComplex(discordMessageEdit(channelID, messageID, msg), discordRequestOptions(c.accessGate, msg)...)
 	return err
 }
 
@@ -1266,6 +1298,9 @@ func (c *DiscordChannel) sendTyping(channelID string) error {
 }
 
 func (c *DiscordChannel) startTyping(channelID string) {
+	if c.accessGate != nil {
+		return
+	}
 	if strings.TrimSpace(channelID) == "" {
 		return
 	}

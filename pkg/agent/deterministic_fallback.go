@@ -8,6 +8,9 @@ import (
 )
 
 func (al *AgentLoop) tryDeterministicFallback(ctx context.Context, opts processOptions) (string, bool) {
+	if al.protected {
+		return "", false
+	}
 	if !isIRLProjectListIntent(opts.UserMessage) {
 		return "", false
 	}

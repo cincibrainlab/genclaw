@@ -32,6 +32,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/state"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/sipeed/picoclaw/pkg/workspaceaccess"
 )
 
 // Version is set by the main package at startup to inject the build version
@@ -39,6 +40,9 @@ import (
 var Version string
 
 type AgentLoop struct {
+	accessGate      *workspaceaccess.Gate
+	accessErr       error
+	protected       bool
 	bus             *bus.MessageBus
 	provider        providers.LLMProvider
 	workspace       string
@@ -109,19 +113,20 @@ func (p ToolProfile) isSideLane() bool {
 
 // processOptions configures how a message is processed
 type processOptions struct {
-	SessionKey      string // Session identifier for history/context
-	Channel         string // Target channel for tool execution
-	ChatID          string // Target chat ID for tool execution
-	TurnID          string // Deterministic turn identifier for audit and hooks
-	UserMessage     string // User message content (may include prefix)
-	DefaultResponse string // Response when LLM returns empty
-	EnableSummary   bool   // Whether to trigger summarization
-	SendResponse    bool   // Whether to send response via bus
-	NoHistory       bool   // If true, don't load session history (for heartbeat)
-	Ephemeral       bool   // If true, do not mutate session/state on disk
-	OnProgress      func(phase, detail string)
-	SenderID        string // Sender identifier for per-user profile lookup
-	SenderName      string // Sender display name (from channel metadata)
+	WorkspaceIdentity *workspaceaccess.Identity
+	SessionKey        string // Session identifier for history/context
+	Channel           string // Target channel for tool execution
+	ChatID            string // Target chat ID for tool execution
+	TurnID            string // Deterministic turn identifier for audit and hooks
+	UserMessage       string // User message content (may include prefix)
+	DefaultResponse   string // Response when LLM returns empty
+	EnableSummary     bool   // Whether to trigger summarization
+	SendResponse      bool   // Whether to send response via bus
+	NoHistory         bool   // If true, don't load session history (for heartbeat)
+	Ephemeral         bool   // If true, do not mutate session/state on disk
+	OnProgress        func(phase, detail string)
+	SenderID          string // Sender identifier for per-user profile lookup
+	SenderName        string // Sender display name (from channel metadata)
 }
 
 type userVisibleError interface {
@@ -343,6 +348,8 @@ func NewAgentLoop(cfg *config.Config, msgBus *bus.MessageBus, provider providers
 }
 
 func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provider providers.LLMProvider, opts LoopOptions) *AgentLoop {
+	gate, accessErr := workspaceaccess.FromEnv()
+	protected := gate != nil || accessErr != nil
 	workspace := cfg.WorkspacePath()
 	os.MkdirAll(workspace, 0755)
 
@@ -350,9 +357,12 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 
 	// Create tool registry for main agent
 	profile := opts.ToolProfile.normalized()
-	toolsRegistry := createToolRegistry(workspace, restrict, cfg, msgBus, profile)
+	toolsRegistry := tools.NewToolRegistry()
+	if !protected {
+		toolsRegistry = createToolRegistry(workspace, restrict, cfg, msgBus, profile)
+	}
 
-	if profile == ToolProfileDefault {
+	if profile == ToolProfileDefault && !protected {
 		// Create subagent manager with its own tool registry
 		subagentManager := tools.NewSubagentManager(provider, cfg.Agents.Defaults.Model, workspace, msgBus, cfg.Agents.Defaults.MaxToolIterations)
 		if cfg.EffectiveMode() == config.ModePhi {
@@ -378,12 +388,16 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 	stateManager := state.NewManager(workspace)
 
 	// Create context builder and set tools registry
-	contextBuilder := NewContextBuilder(workspace, cfg.SharedWorkspacePath())
+	sharedWorkspace := cfg.SharedWorkspacePath()
+	if protected {
+		sharedWorkspace = ""
+	}
+	contextBuilder := NewContextBuilder(workspace, sharedWorkspace)
 	contextBuilder.SetToolsRegistry(toolsRegistry)
 	contextBuilder.SetIncludePromptToolSummaries(false)
 	// Hosted Responses tools are appended by CodexProvider, not the local
 	// ToolRegistry. Surface them in the prompt catalog so the model knows.
-	if _, ok := provider.(*providers.CodexProvider); ok {
+	if _, ok := provider.(*providers.CodexProvider); ok && !protected {
 		contextBuilder.SetHostedToolNotes(codexImageGenerationToolNote)
 	}
 	contextBuilder.SetVersion(Version)
@@ -447,6 +461,9 @@ func NewAgentLoopWithOptions(cfg *config.Config, msgBus *bus.MessageBus, provide
 	}
 
 	return &AgentLoop{
+		accessGate:      gate,
+		accessErr:       accessErr,
+		protected:       protected,
 		bus:             msgBus,
 		provider:        provider,
 		workspace:       workspace,
@@ -563,6 +580,9 @@ func (al *AgentLoop) Stop() {
 func (al *AgentLoop) HandleInbound(ctx context.Context, msg bus.InboundMessage) {
 	response, media, err := al.processMessageWithMedia(ctx, msg, nil)
 	var outboundError *bus.OutboundError
+	if errors.Is(err, workspaceaccess.ErrUnavailable) {
+		return
+	}
 	if err != nil && strings.TrimSpace(response) == "" {
 		if userMessage, presentation, ok := UserError(err); ok {
 			response, outboundError = userMessage, presentation
@@ -592,6 +612,9 @@ func (al *AgentLoop) HandleInbound(ctx context.Context, msg bus.InboundMessage) 
 func (al *AgentLoop) RunJob(ctx context.Context, msg bus.InboundMessage, onProgress func(phase, detail string)) (string, error) {
 	response, media, err := al.processMessageWithMedia(ctx, msg, onProgress)
 	var outboundError *bus.OutboundError
+	if errors.Is(err, workspaceaccess.ErrUnavailable) {
+		return "", err
+	}
 	if err != nil && strings.TrimSpace(response) == "" {
 		if userMessage, presentation, ok := UserError(err); ok {
 			response, outboundError = userMessage, presentation
@@ -599,11 +622,27 @@ func (al *AgentLoop) RunJob(ctx context.Context, msg bus.InboundMessage, onProgr
 			response = fmt.Sprintf("Error processing message: %v", err)
 		}
 	}
-	al.publishFinalResponseWithError(ctx, msg, response, media, outboundError)
+	if sendErr := al.publishFinalResponseWithError(ctx, msg, response, media, outboundError); sendErr != nil {
+		return "", sendErr
+	}
 	return response, err
 }
 
-func (al *AgentLoop) publishFinalResponseWithError(ctx context.Context, msg bus.InboundMessage, response string, media []bus.OutboundAttachment, outboundError *bus.OutboundError) {
+func (al *AgentLoop) publishFinalResponse(ctx context.Context, msg bus.InboundMessage, response string) {
+	al.publishFinalResponseWithMedia(ctx, msg, response, nil)
+}
+
+func (al *AgentLoop) publishFinalResponseWithMedia(ctx context.Context, msg bus.InboundMessage, response string, media []bus.OutboundAttachment) error {
+	return al.publishFinalResponseWithError(ctx, msg, response, media, nil)
+}
+
+func (al *AgentLoop) publishFinalResponseWithError(ctx context.Context, msg bus.InboundMessage, response string, media []bus.OutboundAttachment, outboundError *bus.OutboundError) error {
+	if err := al.checkWorkspaceInbound(ctx, msg); err != nil {
+		return err
+	}
+	if al.protected {
+		media = nil
+	}
 	if response == "" && len(media) == 0 {
 		if msg.Channel != "system" {
 			logger.InfoCF("agent", "No outbound response generated",
@@ -614,7 +653,7 @@ func (al *AgentLoop) publishFinalResponseWithError(ctx context.Context, msg bus.
 					"session_key": msg.SessionKey,
 				})
 		}
-		return
+		return nil
 	}
 
 	// Check if the message tool already sent a response during this round.
@@ -632,11 +671,12 @@ func (al *AgentLoop) publishFinalResponseWithError(ctx context.Context, msg bus.
 			content = "Generated image."
 		}
 		al.bus.PublishOutbound(ctx, bus.OutboundMessage{
-			Channel:     msg.Channel,
-			ChatID:      msg.ChatID,
-			Content:     content,
-			Attachments: media,
-			Error:       outboundError,
+			WorkspaceIdentity: msg.WorkspaceIdentity,
+			Channel:           msg.Channel,
+			ChatID:            msg.ChatID,
+			Content:           content,
+			Attachments:       media,
+			Error:             outboundError,
 		})
 	} else {
 		logger.InfoCF("agent", "Suppressing outbound response because message tool already sent content",
@@ -649,9 +689,13 @@ func (al *AgentLoop) publishFinalResponseWithError(ctx context.Context, msg bus.
 				"media_count":      len(media),
 			})
 	}
+	return nil
 }
 
 func (al *AgentLoop) RegisterTool(tool tools.Tool) {
+	if al.protected {
+		return
+	}
 	al.tools.Register(tool)
 }
 
@@ -719,6 +763,9 @@ func (al *AgentLoop) processMessageWithProgress(ctx context.Context, msg bus.Inb
 }
 
 func (al *AgentLoop) processMessageWithMedia(ctx context.Context, msg bus.InboundMessage, onProgress func(phase, detail string)) (string, []bus.OutboundAttachment, error) {
+	if err := al.checkWorkspaceInbound(ctx, msg); err != nil {
+		return "", nil, err
+	}
 	// Add message preview to log (show full content for error messages)
 	var logContent string
 	if strings.Contains(msg.Content, "Error:") || strings.Contains(msg.Content, "error") {
@@ -740,24 +787,28 @@ func (al *AgentLoop) processMessageWithMedia(ctx context.Context, msg bus.Inboun
 		return response, nil, err
 	}
 
-	if !al.toolProfile.isSideLane() && strings.TrimSpace(msg.SessionKey) != "" && len(msg.Media) > 0 {
+	if !al.protected && !al.toolProfile.isSideLane() && strings.TrimSpace(msg.SessionKey) != "" && len(msg.Media) > 0 {
 		al.registerInboundArtifacts(msg.SessionKey, msg.Media)
 	}
 
 	// Process as user message
 	result, err := al.runAgentLoop(ctx, processOptions{
-		SessionKey:      msg.SessionKey,
-		Channel:         msg.Channel,
-		ChatID:          msg.ChatID,
-		UserMessage:     msg.Content,
-		DefaultResponse: defaultEmptyAssistantResponse,
-		EnableSummary:   !al.toolProfile.isSideLane(),
-		SendResponse:    false,
-		Ephemeral:       al.toolProfile.isSideLane(),
-		OnProgress:      onProgress,
-		SenderID:        msg.Channel + ":" + msg.SenderID,
-		SenderName:      msg.Metadata["username"],
+		WorkspaceIdentity: msg.WorkspaceIdentity,
+		SessionKey:        msg.SessionKey,
+		Channel:           msg.Channel,
+		ChatID:            msg.ChatID,
+		UserMessage:       msg.Content,
+		DefaultResponse:   defaultEmptyAssistantResponse,
+		EnableSummary:     !al.toolProfile.isSideLane(),
+		SendResponse:      false,
+		Ephemeral:         al.toolProfile.isSideLane(),
+		OnProgress:        onProgress,
+		SenderID:          msg.Channel + ":" + msg.SenderID,
+		SenderName:        msg.Metadata["username"],
 	})
+	if accessErr := al.checkWorkspaceInbound(ctx, msg); accessErr != nil {
+		return "", nil, accessErr
+	}
 	return result.FinalContent, result.Media, err
 }
 
@@ -816,6 +867,13 @@ func (al *AgentLoop) processSystemMessage(ctx context.Context, msg bus.InboundMe
 // runAgentLoop is the core message processing logic.
 // It handles context building, LLM calls, tool execution, and response handling.
 func (al *AgentLoop) runAgentLoop(ctx context.Context, opts processOptions) (llmIterationResult, error) {
+	if err := al.checkWorkspace(ctx, opts.WorkspaceIdentity, opts.Channel, opts.ChatID); err != nil {
+		return llmIterationResult{}, err
+	}
+	if al.protected {
+		// No persistent history, recall or background work can survive a route remap.
+		opts.Ephemeral, opts.NoHistory, opts.EnableSummary, opts.OnProgress = true, true, false, nil
+	}
 	if opts.TurnID == "" {
 		opts.TurnID = al.nextTurnID()
 	}
@@ -936,38 +994,51 @@ func (al *AgentLoop) runAgentLoop(ctx context.Context, opts processOptions) (llm
 				"original_user_chars": len(opts.UserMessage),
 			})
 	}
-	if artifactContext := al.sessions.BuildArtifactContext(opts.SessionKey, al.workspace); artifactContext != "" {
-		trimmedUser := strings.TrimSpace(userMessageForPrompt)
-		if trimmedUser == "" {
-			userMessageForPrompt = artifactContext
-		} else {
-			userMessageForPrompt = trimmedUser + "\n\n" + artifactContext
+	if !al.protected {
+		if artifactContext := al.sessions.BuildArtifactContext(opts.SessionKey, al.workspace); artifactContext != "" {
+			trimmedUser := strings.TrimSpace(userMessageForPrompt)
+			if trimmedUser == "" {
+				userMessageForPrompt = artifactContext
+			} else {
+				userMessageForPrompt = trimmedUser + "\n\n" + artifactContext
+			}
+			logger.InfoCF("agent", "Injected session artifact context",
+				map[string]interface{}{
+					"turn_id":         opts.TurnID,
+					"session_key":     opts.SessionKey,
+					"channel":         opts.Channel,
+					"chat_id":         opts.ChatID,
+					"artifact_chars":  len(artifactContext),
+					"user_prompt_len": len(userMessageForPrompt),
+				})
 		}
-		logger.InfoCF("agent", "Injected session artifact context",
-			map[string]interface{}{
-				"turn_id":         opts.TurnID,
-				"session_key":     opts.SessionKey,
-				"channel":         opts.Channel,
-				"chat_id":         opts.ChatID,
-				"artifact_chars":  len(artifactContext),
-				"user_prompt_len": len(userMessageForPrompt),
-			})
 	}
-	// Clear per-turn sender context to prevent leaking between users/turns,
-	// then resolve per-user answer theme if available.
-	al.contextBuilder.SetSenderContext("", "", "")
-	if opts.SenderID != "" && al.profileStore != nil {
-		theme := al.profileStore.AnswerTheme(opts.SenderID)
-		al.contextBuilder.SetSenderContext(opts.SenderID, opts.SenderName, theme)
+
+	var messages []providers.Message
+	if al.protected {
+		// AtomicQMS route authorization does not bind a local directory. Until
+		// a trusted filesystem/connector binding exists, use no local prompt,
+		// skills, artifacts, files, history or tools in protected turns.
+		messages = []providers.Message{{Role: "system", Content: "Answer using only the current message. Workspace files, tools, history and background tasks are unavailable."},
+			{Role: "user", Content: opts.UserMessage}}
+	} else {
+		// Clear per-turn sender context to prevent leaking between users/turns,
+		// then resolve per-user answer theme if available.
+		al.contextBuilder.SetSenderContext("", "", "")
+		if opts.SenderID != "" && al.profileStore != nil {
+			theme := al.profileStore.AnswerTheme(opts.SenderID)
+			al.contextBuilder.SetSenderContext(opts.SenderID, opts.SenderName, theme)
+		}
+		messages = al.contextBuilder.BuildMessages(
+			history,
+			summary,
+			userMessageForPrompt,
+			nil,
+			opts.Channel,
+			opts.ChatID,
+		)
+
 	}
-	messages := al.contextBuilder.BuildMessages(
-		history,
-		summary,
-		userMessageForPrompt,
-		nil,
-		opts.Channel,
-		opts.ChatID,
-	)
 	if constraints := toolProfileRuntimeConstraints(al.toolProfile); constraints != "" && len(messages) > 0 && messages[0].Role == "system" {
 		messages[0].Content = strings.TrimSpace(messages[0].Content) + "\n\n" + constraints
 	}
@@ -1102,11 +1173,15 @@ func (al *AgentLoop) runAgentLoop(ctx context.Context, opts processOptions) (llm
 		if strings.TrimSpace(content) == "" && len(media) > 0 {
 			content = "Generated image."
 		}
+		if err := al.checkWorkspace(ctx, opts.WorkspaceIdentity, opts.Channel, opts.ChatID); err != nil {
+			return llmIterationResult{}, err
+		}
 		al.bus.PublishOutbound(ctx, bus.OutboundMessage{
-			Channel:     opts.Channel,
-			ChatID:      opts.ChatID,
-			Content:     content,
-			Attachments: media,
+			WorkspaceIdentity: opts.WorkspaceIdentity,
+			Channel:           opts.Channel,
+			ChatID:            opts.ChatID,
+			Content:           content,
+			Attachments:       media,
 		})
 		if localDiag != nil {
 			localDiag.OutboundMS = time.Since(outboundStartedAt).Milliseconds()
@@ -1465,7 +1540,10 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 				"messages_count": len(messages),
 				"tools_count":    len(providerToolDefs),
 			})
-		response, attempts, recoveredFrom, err := providers.RetryChat(ctx, al.provider, messages, providerToolDefs, al.model, llmOpts, func(attempt providers.RetryAttempt) {
+		authorizedProvider := workspaceAuthorizedProvider{LLMProvider: al.provider, authorize: func(attemptContext context.Context) error {
+			return al.checkWorkspace(attemptContext, opts.WorkspaceIdentity, opts.Channel, opts.ChatID)
+		}}
+		response, attempts, recoveredFrom, err := providers.RetryChat(ctx, authorizedProvider, messages, providerToolDefs, al.model, llmOpts, func(attempt providers.RetryAttempt) {
 			logger.WarnCF("agent", "LLM call attempt failed", map[string]interface{}{
 				"turn_id":             opts.TurnID,
 				"llm_call_id":         llmCallID,
@@ -1482,6 +1560,12 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 				"error":               attempt.Err.Error(),
 			})
 		})
+		if errors.Is(err, workspaceaccess.ErrUnavailable) {
+			return llmIterationResult{}, err
+		}
+		if accessErr := al.checkWorkspace(ctx, opts.WorkspaceIdentity, opts.Channel, opts.ChatID); accessErr != nil {
+			return llmIterationResult{}, accessErr
+		}
 
 		if err != nil {
 			referenceID := "ERR-" + strings.TrimPrefix(opts.TurnID, "turn-")
@@ -1528,7 +1612,7 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 			})
 		}
 		usage.add(response.Usage)
-		if len(response.Media) > 0 {
+		if len(response.Media) > 0 && !al.protected {
 			saved := al.persistProviderMedia(response.Media)
 			if len(saved) > 0 {
 				collectedMedia = append(collectedMedia, saved...)
@@ -1716,8 +1800,17 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 				}
 			}
 
+			if err := al.checkWorkspace(ctx, opts.WorkspaceIdentity, opts.Channel, opts.ChatID); err != nil {
+				return llmIterationResult{}, err
+			}
+			if al.protected {
+				return llmIterationResult{}, workspaceaccess.ErrUnavailable
+			}
 			toolStartedAt := time.Now()
 			toolResult := al.tools.ExecuteWithContext(ctx, tc.Name, tc.Arguments, opts.Channel, opts.ChatID, asyncCallback)
+			if err := al.checkWorkspace(ctx, opts.WorkspaceIdentity, opts.Channel, opts.ChatID); err != nil {
+				return llmIterationResult{}, err
+			}
 			toolNamesExecuted = append(toolNamesExecuted, tc.Name)
 			if toolResult.Async {
 				asyncToolUsed = true
@@ -1751,10 +1844,14 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 
 			// Send ForUser content to user immediately if not Silent
 			if !toolResult.Silent && toolResult.ForUser != "" && opts.SendResponse {
+				if err := al.checkWorkspace(ctx, opts.WorkspaceIdentity, opts.Channel, opts.ChatID); err != nil {
+					return llmIterationResult{}, err
+				}
 				al.bus.PublishOutbound(ctx, bus.OutboundMessage{
-					Channel: opts.Channel,
-					ChatID:  opts.ChatID,
-					Content: toolResult.ForUser,
+					WorkspaceIdentity: opts.WorkspaceIdentity,
+					Channel:           opts.Channel,
+					ChatID:            opts.ChatID,
+					Content:           toolResult.ForUser,
 				})
 				logger.DebugCF("agent", "Sent tool result to user",
 					map[string]interface{}{
@@ -1864,7 +1961,7 @@ func (al *AgentLoop) toolResultLLMCharLimit() int {
 }
 
 func (al *AgentLoop) maybeBuildLocalPrefetchContext(ctx context.Context, userMessage, channel, chatID string) (string, string) {
-	if !al.localMode {
+	if !al.localMode || al.protected {
 		return "", ""
 	}
 	toolName, args, ok := pickLocalPrefetchTool(userMessage)
@@ -2230,7 +2327,7 @@ func (al *AgentLoop) nextTurnID() string {
 }
 
 func (al *AgentLoop) dispatchHook(ctx context.Context, event hooks.Event, data hooks.Context) {
-	if al.hooks == nil {
+	if al.hooks == nil || al.protected {
 		return
 	}
 	if data.ToolName == "gitea_mcp" {
