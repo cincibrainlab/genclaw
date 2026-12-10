@@ -2315,7 +2315,7 @@ func formatMessagesForLog(messages []providers.Message) string {
 					toolNames[tc.ID] = name
 				}
 				result += fmt.Sprintf("    - ID: %s, Type: %s, Name: %s\n", tc.ID, tc.Type, name)
-				if tc.Function != nil && name != tools.ExecToolName {
+				if tc.Function != nil && (name != tools.ExecToolName || tc.Name == "gitea_mcp" || tc.Function.Name == "gitea_mcp") {
 					arguments := utils.Truncate(tc.Function.Arguments, 200)
 					if tc.Name == "gitea_mcp" || tc.Function.Name == "gitea_mcp" {
 						arguments = "[REDACTED]"
@@ -2328,7 +2328,7 @@ func formatMessagesForLog(messages []providers.Message) string {
 		if name == "" || toolNames[msg.ToolCallID] == tools.ExecToolName {
 			name = toolNames[msg.ToolCallID]
 		}
-		if msg.Content != "" && (msg.Role != "tool" || (name != tools.ExecToolName && (name != "" || privateCalls[msg.ToolCallID]))) {
+		if msg.Content != "" && (msg.Role != "tool" || msg.ToolName == "gitea_mcp" || privateCalls[msg.ToolCallID] || (name != tools.ExecToolName && name != "")) {
 			content := utils.Truncate(msg.Content, 200)
 			if msg.Role == "tool" && (msg.ToolName == "gitea_mcp" || (msg.ToolCallID != "" && privateCalls[msg.ToolCallID])) {
 				content = "[REDACTED]"
