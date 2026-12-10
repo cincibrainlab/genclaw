@@ -129,7 +129,7 @@ func dockerGatewayArgs(image, userHome, stateHome string, workspaces ...string) 
 	if paths.LegacyRuntime() {
 		stateTarget = "/root/.picoclaw"
 	}
-	args := []string{"run", "--rm", "-it"}
+	args := []string{"run", "--rm", "-it", "-e", "SCICLAW_HOME=/root/genclaw", "-e", "SCICLAW_STATE_HOME=" + stateTarget}
 	type mount struct{ source, target string }
 	var mounts []mount
 	add := func(source, target string) error {

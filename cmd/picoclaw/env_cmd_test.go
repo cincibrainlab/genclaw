@@ -54,6 +54,11 @@ func TestDockerGatewayLegacyMountsActualWorkspace(t *testing.T) {
 			t.Errorf("missing mount %s: %v", mount, args)
 		}
 	}
+	for _, override := range []string{"SCICLAW_HOME=/root/genclaw", "SCICLAW_STATE_HOME=/root/.picoclaw"} {
+		if !slices.Contains(args, override) {
+			t.Errorf("missing container root override %s: %v", override, args)
+		}
+	}
 }
 
 func TestDockerGatewayMountsConfiguredExternalWorkspace(t *testing.T) {
