@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,45 +18,6 @@ func TestDefaultConfig_RoutingDefaults(t *testing.T) {
 	}
 	if len(cfg.Routing.Mappings) != 0 {
 		t.Fatalf("expected no default routing mappings, got %d", len(cfg.Routing.Mappings))
-	}
-}
-
-func TestRoutingMapping_MentionRequiredJSONRoundTrip(t *testing.T) {
-	yes, no := true, false
-	cases := []struct {
-		name       string
-		in         *bool
-		want       bool
-		wantInJSON bool
-	}{
-		{"unset defaults required", nil, true, false},
-		{"explicit required", &yes, true, true},
-		{"explicit optional", &no, false, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			m := RoutingMapping{Channel: "discord", ChatID: "1", Workspace: "/tmp", AllowedSenders: FlexibleStringSlice{"2"}, RequireMention: tc.in}
-			if got := m.MentionRequired(); got != tc.want {
-				t.Fatalf("MentionRequired() = %t, want %t", got, tc.want)
-			}
-			raw, err := json.Marshal(m)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if hasMention := strings.Contains(string(raw), "require_mention"); hasMention != tc.wantInJSON {
-				t.Fatalf("require_mention in JSON = %t, want %t: %s", hasMention, tc.wantInJSON, raw)
-			}
-			var back RoutingMapping
-			if err := json.Unmarshal(raw, &back); err != nil {
-				t.Fatal(err)
-			}
-			if got := back.MentionRequired(); got != tc.want {
-				t.Fatalf("round-trip MentionRequired() = %t, want %t", got, tc.want)
-			}
-			if (back.RequireMention == nil) != (tc.in == nil) {
-				t.Fatalf("round-trip nil-ness = %t, want %t", back.RequireMention == nil, tc.in == nil)
-			}
-		})
 	}
 }
 

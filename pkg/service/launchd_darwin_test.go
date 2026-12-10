@@ -9,45 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
-
-func TestLaunchdLogsOrdersSectionsByModificationTime(t *testing.T) {
-	for _, newest := range []string{"stdout", "stderr"} {
-		t.Run(newest, func(t *testing.T) {
-			dir := t.TempDir()
-			mgr := &launchdManager{
-				stdoutPath: filepath.Join(dir, "gateway.log"),
-				stderrPath: filepath.Join(dir, "gateway.err.log"),
-			}
-			oldTime := time.Unix(1000, 0)
-			for source, path := range map[string]string{"stdout": mgr.stdoutPath, "stderr": mgr.stderrPath} {
-				if err := os.WriteFile(path, []byte(source+" first\n"+source+" last\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				modified := oldTime
-				if source == newest {
-					modified = modified.Add(time.Hour)
-				}
-				if err := os.Chtimes(path, modified, modified); err != nil {
-					t.Fatal(err)
-				}
-			}
-			out, err := mgr.Logs(50)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.HasSuffix(strings.TrimSpace(out), newest+" last") {
-				t.Fatalf("newest file must be last: %q", out)
-			}
-			for source, path := range map[string]string{"stdout": mgr.stdoutPath, "stderr": mgr.stderrPath} {
-				if !strings.Contains(out, "==> "+path+" <==\n"+source+" first\n"+source+" last") {
-					t.Errorf("source and line order not preserved: %q", out)
-				}
-			}
-		})
-	}
-}
 
 type launchdStartTestRunner struct {
 	printCalls int

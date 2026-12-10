@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -18,8 +17,6 @@ type settingsTestExec struct {
 	readErr          error
 	writtenRaw       string
 	writeErr         error
-	reads            int
-	writes           int
 	serviceInstalled bool
 	serviceActive    bool
 	serviceStatusOut string
@@ -48,7 +45,6 @@ func (e *settingsTestExec) ExecShell(_ time.Duration, cmd string) (string, error
 func (e *settingsTestExec) ExecCommand(_ time.Duration, _ ...string) (string, error) { return "", nil }
 
 func (e *settingsTestExec) ReadFile(path string) (string, error) {
-	e.reads++
 	if e.readErr != nil {
 		return "", e.readErr
 	}
@@ -59,7 +55,6 @@ func (e *settingsTestExec) ReadFile(path string) (string, error) {
 }
 
 func (e *settingsTestExec) WriteFile(path string, data []byte, _ os.FileMode) error {
-	e.writes++
 	if e.writeErr != nil {
 		return e.writeErr
 	}
@@ -395,159 +390,4 @@ func rowByKey(t *testing.T, rows []settingRow, key string) settingRow {
 	t.Helper()
 	idx := rowIndexByKey(t, rows, key)
 	return rows[idx]
-}
-
-func applyPubmedKey(t *testing.T, config, value string) (*settingsTestExec, actionDoneMsg) {
-	t.Helper()
-	exec := &settingsTestExec{configRaw: config}
-	m := NewSettingsModel(exec)
-	m.editKey = "pubmed_api_key"
-	cmd := m.applyTextEdit(value)
-	if cmd == nil {
-		t.Fatal("applyTextEdit returned nil command")
-	}
-	msg := cmd()
-	action, ok := msg.(actionDoneMsg)
-	if !ok {
-		t.Fatalf("expected actionDoneMsg, got %#v", msg)
-	}
-	return exec, action
-}
-
-func TestPubMedAPIKeySavesCanonicalAndLegacyInOneReadWrite(t *testing.T) {
-	exec, _ := applyPubmedKey(t, `{"integrations":{"pubmed":{"api_key":"old","sibling":"keep"},"other":1},"tools":{"pubmed":{"api_key":"old","max_results":7,"tool_sibling":2},"model":{"x":1}},"top":true}`, "new-secret")
-	if exec.reads != 1 || exec.writes != 1 {
-		t.Fatalf("expected exactly one read and one write, got reads=%d writes=%d", exec.reads, exec.writes)
-	}
-	var out map[string]interface{}
-	if err := json.Unmarshal([]byte(exec.writtenRaw), &out); err != nil {
-		t.Fatalf("written config not JSON: %v\n%s", err, exec.writtenRaw)
-	}
-	integrations := out["integrations"].(map[string]interface{})
-	pubmedLegacy := integrations["pubmed"].(map[string]interface{})
-	if pubmedLegacy["api_key"] != "new-secret" {
-		t.Fatalf("legacy integrations.pubmed.api_key not saved: %#v", pubmedLegacy)
-	}
-	if pubmedLegacy["sibling"] != "keep" || integrations["other"].(float64) != 1 {
-		t.Fatalf("legacy siblings not preserved: %#v", integrations)
-	}
-	tools := out["tools"].(map[string]interface{})
-	pubmedTool := tools["pubmed"].(map[string]interface{})
-	if pubmedTool["api_key"] != "new-secret" {
-		t.Fatalf("canonical tools.pubmed.api_key not saved: %#v", pubmedTool)
-	}
-	if pubmedTool["max_results"].(float64) != 7 || pubmedTool["tool_sibling"].(float64) != 2 {
-		t.Fatalf("tools.pubmed siblings not preserved: %#v", pubmedTool)
-	}
-	if _, ok := tools["model"].(map[string]interface{}); !ok || out["top"] != true {
-		t.Fatalf("unrelated keys not preserved: %#v", out)
-	}
-}
-
-func TestPubMedAPIKeyCreatesMissingCanonicalSection(t *testing.T) {
-	exec, _ := applyPubmedKey(t, `{"integrations":{"pubmed":{"api_key":"old"}}}`, "k")
-	var out map[string]interface{}
-	if err := json.Unmarshal([]byte(exec.writtenRaw), &out); err != nil {
-		t.Fatalf("written config not JSON: %v", err)
-	}
-	tools, ok := out["tools"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("tools section not created: %#v", out)
-	}
-	pubmed, ok := tools["pubmed"].(map[string]interface{})
-	if !ok || pubmed["api_key"] != "k" {
-		t.Fatalf("tools.pubmed.api_key not created: %#v", out)
-	}
-}
-
-func TestPubMedAPIKeySameValueRepairsMissingCanonical(t *testing.T) {
-	exec := &settingsTestExec{configRaw: `{"integrations":{"pubmed":{"api_key":"same"}}}`}
-	m := NewSettingsModel(exec)
-	m.editKey = "pubmed_api_key"
-	m.pubmedAPIKey = "same"
-	cmd := m.applyTextEdit("same")
-	if cmd == nil {
-		t.Fatal("applyTextEdit returned nil command")
-	}
-	msg := cmd()
-	if _, ok := msg.(actionDoneMsg); !ok {
-		t.Fatalf("expected actionDoneMsg, got %#v", msg)
-	}
-	if exec.writes != 1 {
-		t.Fatalf("same-value save skipped write, writes=%d", exec.writes)
-	}
-	var out map[string]interface{}
-	if err := json.Unmarshal([]byte(exec.writtenRaw), &out); err != nil {
-		t.Fatalf("written config not JSON: %v", err)
-	}
-	if out["tools"].(map[string]interface{})["pubmed"].(map[string]interface{})["api_key"] != "same" {
-		t.Fatalf("canonical key not repaired on same-value save: %#v", out)
-	}
-}
-
-func TestSettingsSetPubMedAPIKeyReadErrorSkipsWrite(t *testing.T) {
-	readErr := errors.New("read failed")
-	exec := &settingsTestExec{configRaw: `{}`, readErr: readErr}
-	cmd := settingsSetPubMedAPIKey(exec, "secret")
-	if cmd == nil {
-		t.Fatal("settingsSetPubMedAPIKey returned nil command")
-	}
-	msg := cmd()
-	action, ok := msg.(actionDoneMsg)
-	if !ok {
-		t.Fatalf("expected actionDoneMsg, got %#v", msg)
-	}
-	if exec.writes != 0 {
-		t.Fatalf("read error should not write, writes=%d", exec.writes)
-	}
-	if !strings.Contains(action.output, "Failed to load config") || !strings.Contains(action.output, readErr.Error()) {
-		t.Fatalf("unexpected read-error action: %#v", action)
-	}
-}
-
-func TestSettingsSetPubMedAPIKeyWriteError(t *testing.T) {
-	writeErr := errors.New("write failed")
-	exec := &settingsTestExec{configRaw: `{}`, writeErr: writeErr}
-	cmd := settingsSetPubMedAPIKey(exec, "secret")
-	if cmd == nil {
-		t.Fatal("settingsSetPubMedAPIKey returned nil command")
-	}
-	msg := cmd()
-	action, ok := msg.(actionDoneMsg)
-	if !ok {
-		t.Fatalf("expected actionDoneMsg, got %#v", msg)
-	}
-	if exec.writes != 1 {
-		t.Fatalf("expected one write attempt, writes=%d", exec.writes)
-	}
-	if !strings.Contains(action.output, "Failed to save api_key") || !strings.Contains(action.output, writeErr.Error()) {
-		t.Fatalf("unexpected write-error action: %#v", action)
-	}
-}
-
-func TestFetchSettingsDataPubMedAPIKeyPrecedence(t *testing.T) {
-	tests := []struct {
-		name   string
-		config string
-		want   string
-	}{
-		{"canonical wins over legacy", `{"integrations":{"pubmed":{"api_key":"legacy"}},"tools":{"pubmed":{"api_key":"canonical"}}}`, "canonical"},
-		{"canonical explicit empty wins", `{"integrations":{"pubmed":{"api_key":"legacy"}},"tools":{"pubmed":{"api_key":""}}}`, ""},
-		{"legacy fallback when canonical missing", `{"integrations":{"pubmed":{"api_key":"legacy"}},"tools":{"pubmed":{"max_results":3}}}`, "legacy"},
-		{"legacy fallback when tools missing", `{"integrations":{"pubmed":{"api_key":"legacy"}}}`, "legacy"},
-		{"empty when neither present", `{}`, ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			exec := &settingsTestExec{configRaw: tt.config}
-			msg := fetchSettingsData(exec)()
-			settings, ok := msg.(settingsDataMsg)
-			if !ok {
-				t.Fatalf("expected settingsDataMsg, got %#v", msg)
-			}
-			if settings.pubmedAPIKey != tt.want {
-				t.Fatalf("pubmedAPIKey=%q want %q", settings.pubmedAPIKey, tt.want)
-			}
-		})
-	}
 }

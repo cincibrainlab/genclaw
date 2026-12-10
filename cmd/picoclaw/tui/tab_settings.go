@@ -377,10 +377,13 @@ func (m *SettingsModel) applyTextEdit(value string) tea.Cmd {
 		m.flashUntil = time.Now().Add(3 * time.Second)
 		return settingsSetConfig(m.exec, []string{"agents", "defaults", "model"}, value)
 	case "pubmed_api_key":
+		if value == m.pubmedAPIKey {
+			return nil
+		}
 		m.pubmedAPIKey = value
 		m.flashMsg = styleOK.Render("✓") + " PubMed API key saved"
 		m.flashUntil = time.Now().Add(3 * time.Second)
-		return settingsSetPubMedAPIKey(m.exec, value)
+		return settingsSetConfig(m.exec, []string{"integrations", "pubmed", "api_key"}, value)
 	}
 	return nil
 }
@@ -588,14 +591,6 @@ func fetchSettingsData(exec Executor) tea.Cmd {
 			}
 		}
 
-		if tools, ok := cfg["tools"].(map[string]interface{}); ok {
-			if pubmed, ok := tools["pubmed"].(map[string]interface{}); ok {
-				if key, ok := pubmed["api_key"].(string); ok {
-					msg.pubmedAPIKey = key
-				}
-			}
-		}
-
 		if routing, ok := cfg["routing"].(map[string]interface{}); ok {
 			msg.routingEnabled, _ = routing["enabled"].(bool)
 			msg.unmappedBehavior, _ = routing["unmapped_behavior"].(string)
@@ -649,23 +644,6 @@ func settingsToggleChannel(exec Executor, channel string, enabled bool) tea.Cmd 
 			state = "enabled"
 		}
 		return actionDoneMsg{output: fmt.Sprintf("%s %s.", capitalizeFirst(channel), state)}
-	}
-}
-
-func settingsSetPubMedAPIKey(exec Executor, value string) tea.Cmd {
-	return func() tea.Msg {
-		data, err := readConfigMap(exec)
-		if err != nil {
-			return actionDoneMsg{output: fmt.Sprintf("Failed to load config: %v", err)}
-		}
-		legacy := ensureMap(ensureMap(data, "integrations"), "pubmed")
-		legacy["api_key"] = value
-		canonical := ensureMap(ensureMap(data, "tools"), "pubmed")
-		canonical["api_key"] = value
-		if err := writeConfigMap(exec, data); err != nil {
-			return actionDoneMsg{output: fmt.Sprintf("Failed to save api_key: %v", err)}
-		}
-		return actionDoneMsg{output: "Updated api_key"}
 	}
 }
 

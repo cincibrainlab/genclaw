@@ -65,7 +65,6 @@ type routingActionMsg struct {
 	channel string
 	chatID  string
 	sender  string
-	mention *bool
 }
 type routingDirListMsg struct {
 	path string
@@ -99,16 +98,15 @@ type routingStatusInfo struct {
 }
 
 type routingRow struct {
-	Channel         string
-	ChatID          string
-	Workspace       string
-	AllowedSenders  string
-	Label           string
-	MentionRequired bool
-	Mode            string
-	LocalBackend    string
-	LocalModel      string
-	LocalPreset     string
+	Channel        string
+	ChatID         string
+	Workspace      string
+	AllowedSenders string
+	Label          string
+	Mode           string
+	LocalBackend   string
+	LocalModel     string
+	LocalPreset    string
 }
 
 type routingExplainInfo struct {
@@ -144,17 +142,16 @@ type RoutingModel struct {
 	removeMapping routingRow
 
 	// Add-mapping wizard state
-	wizardStep            int
-	wizardChannel         string
-	wizardChatID          string
-	wizardPath            string
-	wizardAllow           string
-	wizardLabel           string
-	wizardMentionRequired bool
-	wizardInput           textinput.Model
-	wizardAllowCursor     int
-	wizardAllowSelected   map[string]bool
-	wizardAllowManual     bool
+	wizardStep          int
+	wizardChannel       string
+	wizardChatID        string
+	wizardPath          string
+	wizardAllow         string
+	wizardLabel         string
+	wizardInput         textinput.Model
+	wizardAllowCursor   int
+	wizardAllowSelected map[string]bool
+	wizardAllowManual   bool
 
 	// Edit-users/workspace state
 	editUsersInput     textinput.Model
@@ -189,9 +186,8 @@ type RoutingModel struct {
 	pairErr     string
 
 	// Inline feedback
-	flashMsg      string
-	flashUntil    time.Time
-	mentionSaving bool
+	flashMsg   string
+	flashUntil time.Time
 
 	// Last explain output pinned to a specific mapping.
 	explainForKey string
@@ -299,29 +295,10 @@ func (m *RoutingModel) HandleAction(msg routingActionMsg) {
 		return
 	}
 
-	if msg.action == "set-mention" {
-		m.mentionSaving = false
-	}
-	if msg.action == "set-mention" && msg.mention != nil {
-		for i := range m.mappings {
-			if routingRowKey(m.mappings[i].Channel, m.mappings[i].ChatID) == routingRowKey(msg.channel, msg.chatID) {
-				m.mappings[i].MentionRequired = *msg.mention
-				if !msg.ok {
-					m.mappings[i].MentionRequired = !*msg.mention
-				}
-				break
-			}
-		}
-		m.rebuildListContent()
-		m.rebuildDetailContent()
-	}
-
 	defaultLabel := "Routing action"
 	switch msg.action {
 	case "add":
 		defaultLabel = "Mapping saved"
-	case "set-mention":
-		defaultLabel = "Mention requirement updated"
 	case "remove":
 		defaultLabel = "Mapping detached"
 	case "set-users":
@@ -610,11 +587,6 @@ func (m *RoutingModel) rebuildDetailContent() {
 		}
 		lines = append(lines, fmt.Sprintf("  %s  %s", detailLabel.Render("Allowed users:"), senders))
 	}
-	mention := "Required (@mention or DM)"
-	if !r.MentionRequired {
-		mention = "Not required (responds to every message)"
-	}
-	lines = append(lines, fmt.Sprintf("  %s  %s", detailLabel.Render("@mention:"), styleValue.Render(mention)))
 	lines = append(lines, fmt.Sprintf("  %s  %s", detailLabel.Render("Room AI:"), styleValue.Render(routingRuntimeTitle(r))))
 	lines = append(lines, fmt.Sprintf("  %s  %s", detailLabel.Render("What this means:"), styleHint.Render(routingRuntimeDetail(r))))
 	if engine := routingRuntimeEngine(r); strings.TrimSpace(engine) != "" {
@@ -625,7 +597,6 @@ func (m *RoutingModel) rebuildDetailContent() {
 	lines = append(lines, "    "+styleKey.Render("[u]")+" Edit who can message the AI in this folder")
 	lines = append(lines, "    "+styleKey.Render("[f]")+" Change which folder this chat uses")
 	lines = append(lines, "    "+styleKey.Render("[m]")+" Decide whether this room uses cloud, local, VM, or the app default")
-	lines = append(lines, "    "+styleKey.Render("[n]")+" Change @mention requirement")
 	lines = append(lines, "    "+styleKey.Render("[e]")+" Explain why a sender is allowed or blocked")
 	lines = append(lines, "    "+styleKey.Render("[x]")+" Detach this mapping")
 	explainSender := firstAllowedSender(r.AllowedSenders)
@@ -724,9 +695,8 @@ func parseRoutingList(output string) []routingRow {
 		}
 
 		row := routingRow{
-			Channel:         fields[0],
-			ChatID:          fields[1],
-			MentionRequired: true,
+			Channel: fields[0],
+			ChatID:  fields[1],
 		}
 
 		// Parse indented detail lines.
@@ -749,8 +719,6 @@ func parseRoutingList(output string) []routingRow {
 				row.AllowedSenders = val
 			case "label":
 				row.Label = val
-			case "require_mention":
-				row.MentionRequired = val != "false"
 			case "mode":
 				row.Mode = strings.ToLower(strings.TrimSpace(val))
 			case "local_backend":
@@ -1003,19 +971,6 @@ func (m RoutingModel) updateNormal(msg tea.KeyMsg, snap *VMSnapshot) (RoutingMod
 		return m.startEditWorkspace()
 	case "m":
 		return m.startEditRuntime()
-	case "n":
-		if m.mentionSaving {
-			return m, nil
-		}
-		if m.selectedRow < len(m.mappings) {
-			row := m.mappings[m.selectedRow]
-			row.MentionRequired = !row.MentionRequired
-			m.mappings[m.selectedRow] = row
-			m.mentionSaving = true
-			m.rebuildListContent()
-			m.rebuildDetailContent()
-			return m, routingSetMentionCmd(m.exec, row.Channel, row.ChatID, row.MentionRequired)
-		}
 	case "v":
 		return m, routingValidateCmd(m.exec)
 	case "R":
@@ -1056,7 +1011,6 @@ func (m RoutingModel) startAddWizard(snap *VMSnapshot) (RoutingModel, tea.Cmd) {
 	m.wizardPath = ""
 	m.wizardAllow = ""
 	m.wizardLabel = ""
-	m.wizardMentionRequired = true
 	m.wizardAllowCursor = 0
 	m.wizardAllowSelected = nil
 	m.wizardAllowManual = false
@@ -1262,15 +1216,10 @@ func (m RoutingModel) updateAddWizard(msg tea.KeyMsg, snap *VMSnapshot) (Routing
 		return m, cmd
 
 	case addStepConfirm:
-		if key == " " {
-			m.wizardMentionRequired = !m.wizardMentionRequired
-			return m, nil
-		}
 		if key == "enter" {
 			m.mode = routingNormal
-			mention := m.wizardMentionRequired
 			return m, routingAddMappingCmd(m.exec, m.wizardChannel, m.wizardChatID,
-				m.wizardPath, m.wizardAllow, m.wizardLabel, "", "", "", "", &mention)
+				m.wizardPath, m.wizardAllow, m.wizardLabel, "", "", "", "")
 		}
 		return m, nil
 	}
@@ -1532,7 +1481,7 @@ func (m RoutingModel) updateEditWorkspace(msg tea.KeyMsg, snap *VMSnapshot) (Rou
 		workspace := expandHomeForExecPath(val, m.exec.HomePath())
 		m.mode = routingNormal
 		m.editWorkspaceInput.Blur()
-		return m, routingAddMappingCmd(m.exec, row.Channel, row.ChatID, workspace, row.AllowedSenders, row.Label, row.Mode, row.LocalBackend, row.LocalModel, row.LocalPreset, &row.MentionRequired)
+		return m, routingAddMappingCmd(m.exec, row.Channel, row.ChatID, workspace, row.AllowedSenders, row.Label, row.Mode, row.LocalBackend, row.LocalModel, row.LocalPreset)
 	}
 	var cmd tea.Cmd
 	m.editWorkspaceInput, cmd = m.editWorkspaceInput.Update(msg)
@@ -1834,10 +1783,9 @@ func (m RoutingModel) View(snap *VMSnapshot, width int) string {
 	b.WriteString("\n")
 
 	// Keybindings.
-	b.WriteString(fmt.Sprintf("  %s Add   %s AI Mode   %s @Mention   %s Explain   %s Edit Folder   %s Edit Users   %s Enable/Disable   %s Detach   %s Check config   %s Apply changes   %s Refresh\n",
+	b.WriteString(fmt.Sprintf("  %s Add   %s AI Mode   %s Explain   %s Edit Folder   %s Edit Users   %s Enable/Disable   %s Detach   %s Check config   %s Apply changes   %s Refresh\n",
 		styleKey.Render("[a]"),
 		styleKey.Render("[m]"),
-		styleKey.Render("[n]"),
 		styleKey.Render("[e]"),
 		styleKey.Render("[f]"),
 		styleKey.Render("[u]"),
@@ -2018,23 +1966,18 @@ func routingReloadCmd(exec Executor) tea.Cmd {
 	}
 }
 
-func routingAddMappingCmd(exec Executor, channel, chatID, workspace, allowCSV, label, mode, localBackend, localModel, localPreset string, mention *bool) tea.Cmd {
+func routingAddMappingCmd(exec Executor, channel, chatID, workspace, allowCSV, label, mode, localBackend, localModel, localPreset string) tea.Cmd {
 	return func() tea.Msg {
 		workspace = expandHomeForExecPath(workspace, exec.HomePath())
-		cmd := fmt.Sprintf("HOME=%s %s routing add --channel %s --chat-id %s",
+		cmd := fmt.Sprintf("HOME=%s %s routing add --channel %s --chat-id %s --workspace %s --allow %s",
 			exec.HomePath(),
 			shellEscape(exec.BinaryPath()),
 			shellEscape(channel),
 			shellEscape(chatID),
+			shellEscape(workspace),
+			shellEscape(allowCSV),
 		)
-		if strings.TrimSpace(workspace) != "" {
-			cmd += " --workspace " + shellEscape(workspace)
-		}
-		if strings.TrimSpace(allowCSV) != "" {
-			cmd += " --allow " + shellEscape(allowCSV)
-		}
-		label = strings.TrimSpace(label)
-		if label != "" && label != "-" {
+		if strings.TrimSpace(label) != "" {
 			cmd += " --label " + shellEscape(label)
 		}
 		if strings.TrimSpace(mode) != "" {
@@ -2049,13 +1992,6 @@ func routingAddMappingCmd(exec Executor, channel, chatID, workspace, allowCSV, l
 		if strings.TrimSpace(localPreset) != "" {
 			cmd += " --local-preset " + shellEscape(localPreset)
 		}
-		if mention != nil {
-			if *mention {
-				cmd += " --require-mention"
-			} else {
-				cmd += " --no-mention"
-			}
-		}
 		cmd += " 2>&1"
 		out, err := exec.ExecShell(10*time.Second, cmd)
 		out = strings.TrimSpace(out)
@@ -2063,18 +1999,9 @@ func routingAddMappingCmd(exec Executor, channel, chatID, workspace, allowCSV, l
 			if out == "" {
 				out = err.Error()
 			}
-			return routingActionMsg{action: "add", output: out, ok: false, channel: channel, chatID: chatID, mention: mention}
+			return routingActionMsg{action: "add", output: out, ok: false}
 		}
-		return routingActionMsg{action: "add", output: out, ok: true, channel: channel, chatID: chatID, mention: mention}
-	}
-}
-
-func routingSetMentionCmd(exec Executor, channel, chatID string, required bool) tea.Cmd {
-	inner := routingAddMappingCmd(exec, channel, chatID, "", "", "", "", "", "", "", &required)
-	return func() tea.Msg {
-		msg := inner().(routingActionMsg)
-		msg.action = "set-mention"
-		return msg
+		return routingActionMsg{action: "add", output: out, ok: true}
 	}
 }
 
@@ -2360,12 +2287,6 @@ func (m RoutingModel) renderAddWizardOverlay(snap *VMSnapshot) string {
 		if m.wizardLabel != "" {
 			lines = append(lines, fmt.Sprintf("    Label:    %s", styleValue.Render(m.wizardLabel)))
 		}
-		mention := "Yes - reply only when @mentioned or DM'd"
-		if !m.wizardMentionRequired {
-			mention = "No - reply to every message in this room"
-		}
-		lines = append(lines, fmt.Sprintf("    Require @mention: %s  %s", styleValue.Render(mention), styleHint.Render("(Space to change)")))
-		lines = append(lines, styleHint.Render("      Yes is the safe default. No is the same as the CLI --no-mention flag."))
 		lines = append(lines, "")
 		lines = append(lines, fmt.Sprintf("  Press %s to save, %s to cancel",
 			styleKey.Render("Enter"), styleKey.Render("Esc")))
