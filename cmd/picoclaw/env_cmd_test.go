@@ -49,9 +49,14 @@ func TestDockerGatewayLegacyMountsActualWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mount := range []string{legacy + ":/root/.picoclaw", visible + ":/root/sciclaw"} {
+	for _, mount := range []string{legacy + ":/root/.picoclaw", visible + ":/root/genclaw"} {
 		if !slices.Contains(args, mount) {
 			t.Errorf("missing mount %s: %v", mount, args)
+		}
+	}
+	for _, override := range []string{"SCICLAW_HOME=/root/genclaw", "SCICLAW_STATE_HOME=/root/.picoclaw"} {
+		if !slices.Contains(args, override) {
+			t.Errorf("missing container root override %s: %v", override, args)
 		}
 	}
 }
@@ -106,7 +111,7 @@ func TestDockerGatewayCommandRejectsConflictingRootMount(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("SCICLAW_HOME", filepath.Join(home, "visible"))
 	t.Setenv("SCICLAW_STATE_HOME", filepath.Join(home, "state"))
-	for _, name := range []string{"sciclaw", "bin", "state"} {
+	for _, name := range []string{"genclaw", "bin", "state"} {
 		if err := os.MkdirAll(filepath.Join(home, name), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -116,12 +121,12 @@ func TestDockerGatewayCommandRejectsConflictingRootMount(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "bin", "docker"), []byte("#!/bin/sh\ntouch \"$HOME/docker-ran\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	raw := `{"agents":{"defaults":{"workspace":"~/sciclaw"}}}`
+	raw := `{"agents":{"defaults":{"workspace":"~/genclaw"}}}`
 	if err := os.WriteFile(filepath.Join(home, "state", "config.json"), []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
 	out, err := runUnifyCommand(t, home, "docker", "gateway", "image")
-	if err == nil || !strings.Contains(out, "/root/sciclaw") {
+	if err == nil || !strings.Contains(out, "/root/genclaw") {
 		t.Fatalf("expected actionable conflict error: %v %s", err, out)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -141,17 +146,17 @@ func TestDockerGatewayMountTargetCollisions(t *testing.T) {
 		workspaces []string
 		conflict   bool
 	}{
-		{"visible root same source", filepath.Join(home, "sciclaw"), state, []string{"~/sciclaw"}, false},
-		{"visible root different source", visible, state, []string{"~/sciclaw"}, true},
-		{"state root same source", visible, filepath.Join(home, ".sciclaw"), []string{"~/.sciclaw"}, false},
-		{"state root different source", visible, state, []string{"~/.sciclaw"}, true},
+		{"visible root same source", filepath.Join(home, "genclaw"), state, []string{"~/genclaw"}, false},
+		{"visible root different source", visible, state, []string{"~/genclaw"}, true},
+		{"state root same source", visible, filepath.Join(home, ".genclaw"), []string{"~/.genclaw"}, false},
+		{"state root different source", visible, state, []string{"~/.genclaw"}, true},
 		{"workspace same source", visible, state, []string{"~/research", "~/research/."}, false},
 		{"workspace different source", visible, state, []string{"~/research", "/root/research"}, true},
 		{"nested same source", visible, state, []string{"~/research", "~/research/sub"}, false},
 		{"nested different source", visible, state, []string{"~/research", "/root/research/sub"}, true},
 		{"nested different source reverse", visible, state, []string{"/root/research/sub", "~/research"}, true},
-		{"nested root same source", filepath.Join(home, "sciclaw"), state, []string{"~/sciclaw/sub"}, false},
-		{"nested root different source", visible, state, []string{"~/sciclaw/sub"}, true},
+		{"nested root same source", filepath.Join(home, "genclaw"), state, []string{"~/genclaw/sub"}, false},
+		{"nested root different source", visible, state, []string{"~/genclaw/sub"}, true},
 		{"prefix is not nesting", visible, state, []string{"~/sciclaw2"}, false},
 		{"root target shadows fixed mounts", visible, state, []string{"~/.."}, true},
 		{"relative workspace cannot be mounted", visible, state, []string{"relative/research"}, true},
@@ -189,11 +194,11 @@ func TestDockerGatewayMountSymlinkSources(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(store, "research"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(store, filepath.Join(home, "sciclaw")); err != nil {
+	if err := os.Symlink(store, filepath.Join(home, "genclaw")); err != nil {
 		t.Skip(err)
 	}
 	state := filepath.Join(home, "state")
-	for _, workspace := range []string{"~/sciclaw", "~/sciclaw/research", "~/sciclaw/not-created/child"} {
+	for _, workspace := range []string{"~/genclaw", "~/genclaw/research", "~/genclaw/not-created/child"} {
 		if _, err := dockerGatewayArgs("image", store, state, workspace); err != nil {
 			t.Errorf("equivalent source %s rejected: %v", workspace, err)
 		}
@@ -202,10 +207,10 @@ func TestDockerGatewayMountSymlinkSources(t *testing.T) {
 	if err := os.Mkdir(other, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dockerGatewayArgs("image", other, state, "~/sciclaw/research"); err == nil {
+	if _, err := dockerGatewayArgs("image", other, state, "~/genclaw/research"); err == nil {
 		t.Fatal("different physical roots accepted")
 	}
-	if _, err := dockerGatewayArgs("image", other, state, "~/sciclaw/not-created/child"); err == nil {
+	if _, err := dockerGatewayArgs("image", other, state, "~/genclaw/not-created/child"); err == nil {
 		t.Fatal("different missing descendants accepted")
 	}
 	if err := os.Symlink(filepath.Join(home, "missing-target"), filepath.Join(home, "dangling")); err != nil {
@@ -337,9 +342,9 @@ func TestDockerGatewayArgsMountSeparateRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mount := range []string{
-		"/host/sciclaw:/root/sciclaw",
+		"/host/sciclaw:/root/genclaw",
 		"/host/sciclaw:/host/sciclaw",
-		"/host/.sciclaw:/root/.sciclaw",
+		"/host/.sciclaw:/root/.genclaw",
 	} {
 		if !slices.Contains(args, mount) {
 			t.Fatalf("missing mount %q in %#v", mount, args)
