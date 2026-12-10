@@ -140,6 +140,11 @@ func (r *Resolver) Resolve(msg bus.InboundMessage) Decision {
 			d.Event = EventRouteUnmapped
 			return d
 		case config.RoutingUnmappedBehaviorMentionOnly:
+			if msg.WorkspaceIdentity.RespondsWithoutMention() {
+				d := r.allowDefault(msg, channel, chatID, "verified workspace channel fallback")
+				d.Event = EventRouteUnmapped
+				return d
+			}
 			if isMentionOrDM(msg.Metadata) {
 				d := r.allowDefault(msg, channel, chatID, "unmapped mention-only fallback")
 				d.Event = EventRouteUnmapped
@@ -176,7 +181,11 @@ func (r *Resolver) Resolve(msg bus.InboundMessage) Decision {
 		}
 	}
 
-	if enforceSender && mapping.MentionRequired() && !isMentionOrDM(msg.Metadata) {
+	mentionRequired := mapping.MentionRequired()
+	if msg.WorkspaceIdentity != nil {
+		mentionRequired = !msg.WorkspaceIdentity.RespondsWithoutMention()
+	}
+	if enforceSender && mentionRequired && !isMentionOrDM(msg.Metadata) {
 		return Decision{
 			Event:        EventRouteMentionSkip,
 			Allowed:      false,

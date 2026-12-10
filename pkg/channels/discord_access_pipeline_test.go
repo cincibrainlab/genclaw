@@ -24,6 +24,10 @@ import (
 )
 
 func discordPipelineAuthority(t *testing.T) *atomic.Bool {
+	return discordPipelineAuthorityForKind(t, "ask")
+}
+
+func discordPipelineAuthorityForKind(t *testing.T, kind string) *atomic.Bool {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("private Unix socket fixture")
@@ -68,7 +72,7 @@ func discordPipelineAuthority(t *testing.T) *atomic.Bool {
 			w.WriteHeader(403)
 			return
 		}
-		fmt.Fprint(w, `{"workspace_id":"repo-one"}`)
+		fmt.Fprintf(w, `{"workspace_id":"repo-one","channel_kind":%q}`, kind)
 	})}
 	go server.Serve(listener)
 	t.Cleanup(func() { server.Close() })
@@ -198,6 +202,60 @@ func TestProtectedDiscordDeniesBeforeMediaAndDisablesSlashCallbacks(t *testing.T
 			}
 			if downloads.Load() != 0 || callbacks.Load() != 0 {
 				t.Fatal("unscoped media or command acted", downloads.Load(), callbacks.Load())
+			}
+		})
+	}
+}
+
+func TestProtectedWorkspaceChannelInvocation(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, invocation string
+		denied, want           bool
+	}{
+		{name: "ask", kind: "ask", want: true},
+		{name: "draft", kind: "draft", want: true},
+		{name: "check", kind: "check", want: true},
+		{name: "general quiet", kind: "general"},
+		{name: "general mention", kind: "general", invocation: "mention", want: true},
+		{name: "general reply", kind: "general", invocation: "reply", want: true},
+		{name: "old verifier quiet"},
+		{name: "old verifier mention", invocation: "mention", want: true},
+		{name: "unauthorized mention", kind: "ask", invocation: "mention", denied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			discordPipelineAuthorityForKind(t, tc.kind).Store(tc.denied)
+			mb := bus.NewMessageBus()
+			defer mb.Close()
+			ch, err := NewDiscordChannel(config.DiscordConfig{Token: "fixture-only"}, mb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ch.stopAllTyping()
+			ch.botUserID = "55"
+			ch.setRunning(true)
+			var typed atomic.Bool
+			ch.sendTypingFn = func(string) error { typed.Store(true); return nil }
+			msg := &discordgo.Message{ID: "44", GuildID: "22", ChannelID: "33", Content: "hello", Author: &discordgo.User{ID: "11"}}
+			bot := &discordgo.User{ID: "55", Bot: true}
+			switch tc.invocation {
+			case "mention":
+				msg.Mentions = []*discordgo.User{bot}
+			case "reply":
+				msg.MessageReference = &discordgo.MessageReference{MessageID: "88"}
+				msg.ReferencedMessage = &discordgo.Message{ID: "88", Author: bot}
+			}
+
+			ch.processIncomingMessage(nil, msg, false)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			if !tc.want {
+				cancel()
+				ctx, cancel = context.WithTimeout(t.Context(), 25*time.Millisecond)
+				defer cancel()
+			}
+			got, ok := mb.ConsumeInbound(ctx)
+			if ok != tc.want || !tc.want && typed.Load() {
+				t.Fatalf("forwarded=%v typing=%v, want forwarded=%v: %+v", ok, typed.Load(), tc.want, got)
 			}
 		})
 	}

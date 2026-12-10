@@ -8,6 +8,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/workspaceaccess"
 )
 
 func TestResolve_Match(t *testing.T) {
@@ -572,5 +573,69 @@ func TestResolve_SessionNamespaceChangesWhenRuntimeChanges(t *testing.T) {
 	}
 	if dPhi.Runtime.Mode != config.ModePhi {
 		t.Fatalf("expected phi runtime, got %+v", dPhi.Runtime)
+	}
+}
+
+func TestResolve_VerifiedWorkspaceRoomsCanUseMentionOnlyFallback(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Routing.Enabled = true
+	cfg.Routing.UnmappedBehavior = config.RoutingUnmappedBehaviorMentionOnly
+	resolver, err := NewResolver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		kind string
+		want bool
+	}{{"ask", true}, {"draft", true}, {"check", true}, {"general", false}, {"", false}} {
+		msg := bus.InboundMessage{
+			Channel: "discord", ChatID: "123", SenderID: "111",
+			WorkspaceIdentity: &workspaceaccess.Identity{
+				SenderID: "111", GuildID: "222", ChannelID: "123", WorkspaceID: "81", ChannelKind: tc.kind,
+			},
+		}
+		if got := resolver.Resolve(msg); got.Allowed != tc.want {
+			t.Errorf("kind %q allowed=%v, want %v", tc.kind, got.Allowed, tc.want)
+		}
+	}
+}
+
+func TestResolve_VerifiedWorkspacePolicyWithExistingMapping(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Routing.Enabled = true
+	requireMention := false
+	cfg.Routing.Mappings = []config.RoutingMapping{{
+		Channel: "discord", ChatID: "123", Workspace: t.TempDir(), AllowedSenders: []string{"111"},
+		RequireMention: &requireMention,
+	}}
+	resolver, err := NewResolver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := bus.InboundMessage{
+		Channel: "discord", ChatID: "123", SenderID: "111",
+		WorkspaceIdentity: &workspaceaccess.Identity{
+			SenderID: "111", GuildID: "222", ChannelID: "123", WorkspaceID: "81", ChannelKind: "general",
+		},
+	}
+	if got := resolver.Resolve(msg); got.Allowed || got.Event != EventRouteMentionSkip {
+		t.Fatalf("mapped general message must stay quiet: %+v", got)
+	}
+	msg.WorkspaceIdentity = nil
+	if got := resolver.Resolve(msg); !got.Allowed {
+		t.Fatalf("manual routing outside managed workspaces must still allow ordinary messages: %+v", got)
+	}
+	cfg.Routing.Mappings[0].RequireMention = nil
+	resolver, err = NewResolver(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg.WorkspaceIdentity = &workspaceaccess.Identity{SenderID: "111", GuildID: "222", ChannelID: "123", WorkspaceID: "81", ChannelKind: "ask"}
+	if got := resolver.Resolve(msg); !got.Allowed {
+		t.Fatalf("verified ask room must allow ordinary messages: %+v", got)
+	}
+	msg.SenderID = "112"
+	if got := resolver.Resolve(msg); got.Allowed || got.Event != EventRouteDeny {
+		t.Fatalf("verified kind must preserve the sender allowlist: %+v", got)
 	}
 }
