@@ -77,10 +77,16 @@ already executing cannot be forcibly canceled. No claim is made that a pending
 stop has completed or that its final draining write is guaranteed before process
 exit. Until draining publication or configured staleness, previous evidence may
 remain readable. Opt-in startup still waits for the initial manager observation
-and private write. No scheduler drain wait, SIGTERM behavior, timeout, or legacy
-shutdown policy is introduced. Forced termination is detected only after the
-configured staleness window; signal/drain policy needs a separately approved
-profile. Heartbeats never reset actual job-progress ages or impose stall policy.
+and private write. SIGINT and SIGTERM now close tracked-job admission, stop
+scheduled producers, and wait indefinitely for jobs with recorded status-card IDs
+at shutdown before canceling the gateway context. Unacknowledged work does not
+hold shutdown open. Chat remains connected for explicit job controls.
+No automatic grace deadline or forced cancellation is introduced. This does not
+join untracked direct dispatch, cron/heartbeat callbacks or arbitrary descendants.
+External Docker/systemd stop deadlines can still terminate the process; matching
+site policy requires separate configuration. Forced termination is detected only
+after the configured staleness window. Heartbeats never reset actual job-progress
+ages or impose stall policy.
 
 ## Why a separate local snapshot
 
@@ -112,7 +118,7 @@ exposes an unsynchronized read in the existing
 `jobs_test.go:43`); this slice does not modify that test or claim the full race
 suite passes.
 
-Real connection readiness, approved site policy, signal/drain integration,
+Real connection readiness, approved site policy, full-workload drain integration,
 stalled-workflow alert thresholds and delivery, capacity evidence, and separately
 authorized deployment validation remain outstanding. This slice does not close
 issue 36 or establish PHI/deployment readiness.

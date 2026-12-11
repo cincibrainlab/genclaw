@@ -82,6 +82,8 @@ type activeJob struct {
 	mu             sync.RWMutex
 	record         JobRecord
 	lastProgressAt time.Time
+	launched       bool
+	finished       bool
 	cancel         context.CancelFunc
 	ctx            context.Context
 	target         LoopTarget
@@ -233,13 +235,14 @@ type JobManager struct {
 	maxQueued           *int
 	maxQueuedPerUser    *int
 
-	mu              sync.Mutex
-	active          map[string]*targetActiveJobs
-	counter         uint64
-	recoveryStarted bool
-	draining        bool
-	inFlight        int
-	prepareInbound  func(context.Context, *bus.InboundMessage) error
+	mu                sync.Mutex
+	active            map[string]*targetActiveJobs
+	counter           uint64
+	recoveryStarted   bool
+	draining          bool
+	acknowledgedDrain []*activeJob
+	inFlight          int
+	prepareInbound    func(context.Context, *bus.InboundMessage) error
 }
 
 type parsedJobRequest struct {
@@ -321,6 +324,7 @@ func (jm *JobManager) Start(ctx context.Context) {
 			if job := set.popQueuedWrite(); job != nil {
 				set.write = job
 				recovered = append(recovered, job)
+				job.launched = true
 				jm.inFlight++
 			}
 		}
@@ -419,6 +423,9 @@ func (jm *JobManager) Submit(ctx context.Context, target LoopTarget, msg bus.Inb
 	if jobClass == JobClassWrite && activeSet.write == nil && len(activeSet.queuedWrites) > 0 {
 		recoveredWrite = activeSet.popQueuedWrite()
 		activeSet.write = recoveredWrite
+		recoveredWrite.mu.Lock()
+		recoveredWrite.launched = true
+		recoveredWrite.mu.Unlock()
 		jm.inFlight++
 	}
 
@@ -480,6 +487,7 @@ func (jm *JobManager) Submit(ctx context.Context, target LoopTarget, msg bus.Inb
 	jm.inFlight++
 	defer jm.finishInFlight()
 	if startImmediately {
+		active.launched = true
 		jm.inFlight++
 	}
 	jm.mu.Unlock()
@@ -524,6 +532,13 @@ func (jm *JobManager) rollbackQueuedSubmission(targetKey string, active *activeJ
 	if active == nil {
 		return cause
 	}
+	defer func() {
+		active.mu.Lock()
+		if !active.launched {
+			active.finished = true
+		}
+		active.mu.Unlock()
+	}()
 	record := active.snapshot()
 	if active.cancel != nil {
 		active.cancel()
@@ -801,6 +816,13 @@ func (jm *JobManager) cancelQueuedJob(targetKey, jobID string) (JobRecord, error
 	}
 	jm.inFlight++
 	defer jm.finishInFlight()
+	defer func() {
+		job.mu.Lock()
+		if !job.launched {
+			job.finished = true
+		}
+		job.mu.Unlock()
+	}()
 	if job.cancel != nil {
 		defer job.cancel()
 	}
@@ -998,6 +1020,11 @@ func (jm *JobManager) syncProgressRecords(ctx context.Context, records ...JobRec
 }
 
 func (jm *JobManager) runJob(ctx context.Context, target LoopTarget, msg bus.InboundMessage, active *activeJob) {
+	defer func() {
+		active.mu.Lock()
+		active.finished = true
+		active.mu.Unlock()
+	}()
 	defer jm.finishInFlight()
 	targetKey := target.key()
 	jobClass := active.snapshot().Class
@@ -1012,6 +1039,9 @@ func (jm *JobManager) runJob(ctx context.Context, target LoopTarget, msg bus.Inb
 				nextWrite = activeSet.popQueuedWrite()
 				if nextWrite != nil {
 					activeSet.write = nextWrite
+					nextWrite.mu.Lock()
+					nextWrite.launched = true
+					nextWrite.mu.Unlock()
 					jm.inFlight++
 				}
 			}

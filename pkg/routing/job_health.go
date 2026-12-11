@@ -3,6 +3,7 @@ package routing
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -55,10 +56,23 @@ func (manager *JobManager) SnapshotHealth() JobHealth {
 	return health
 }
 
-func (manager *JobManager) Drain(ctx context.Context) error {
+func (manager *JobManager) BeginDrain() {
 	manager.mu.Lock()
+	if !manager.draining {
+		for _, activeSet := range manager.active {
+			for _, job := range activeSet.snapshotAll() {
+				if job != nil && strings.TrimSpace(job.snapshot().StatusMessageID) != "" {
+					manager.acknowledgedDrain = append(manager.acknowledgedDrain, job)
+				}
+			}
+		}
+	}
 	manager.draining = true
 	manager.mu.Unlock()
+}
+
+func (manager *JobManager) Drain(ctx context.Context) error {
+	manager.BeginDrain()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -74,6 +88,36 @@ func (manager *JobManager) Drain(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+func (manager *JobManager) DrainAcknowledged(ctx context.Context) error {
+	manager.BeginDrain()
+	manager.mu.Lock()
+	pending := append([]*activeJob(nil), manager.acknowledgedDrain...)
+	manager.mu.Unlock()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for len(pending) > 0 {
+		remaining := pending[:0]
+		for _, job := range pending {
+			job.mu.RLock()
+			finished := job.finished
+			job.mu.RUnlock()
+			if !finished {
+				remaining = append(remaining, job)
+			}
+		}
+		pending = remaining
+		if len(pending) == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+	return nil
 }
 
 func (manager *JobManager) finishInFlight() {

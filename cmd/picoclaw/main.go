@@ -1879,18 +1879,28 @@ func gatewayCmd() {
 	}
 
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigChan)
 	<-sigChan
 
 	fmt.Println("\nShutting down...")
+	var shutdownJobs gatewayJobDrainer
+	if jobManager != nil {
+		shutdownJobs = jobManager
+	}
+	if err := drainGatewayJobs(shutdownJobs, func() {
+		heartbeatService.Stop()
+		cronService.Stop()
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "gateway drain failed; shutdown remains pending")
+		return
+	}
 	cancel()
 	if stopHealth != nil {
 		if !stopHealth() {
 			fmt.Fprintln(os.Stderr, "gateway health: stop requested; publisher completion pending")
 		}
 	}
-	heartbeatService.Stop()
-	cronService.Stop()
 	if loopPool != nil {
 		loopPool.Close()
 	}
