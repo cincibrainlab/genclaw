@@ -1878,6 +1878,23 @@ func gatewayCmd() {
 		defer stopHealth()
 	}
 
+	if cfg.Gateway.Watchdog != nil {
+		channel, exists := channelManager.GetChannel("discord")
+		discord, supported := channel.(*channels.DiscordChannel)
+		if !exists || !supported {
+			fmt.Fprintln(os.Stderr, "gateway watchdog: unavailable")
+		} else {
+			stopWatchdog, err := startGatewayWatchdog(ctx, getConfigPath(), cfg.Gateway.Watchdog, cfg.Gateway.Health, func(alertContext context.Context, content string) error {
+				return discord.SendOperationalAlert(alertContext, cfg.Gateway.Watchdog.ChatID, content)
+			})
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "gateway watchdog: unavailable")
+			} else {
+				defer stopWatchdog()
+			}
+		}
+	}
+
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigChan)

@@ -257,9 +257,10 @@ type ProviderConfig struct {
 }
 
 type GatewayConfig struct {
-	Host   string               `json:"host" env:"PICOCLAW_GATEWAY_HOST"`
-	Port   int                  `json:"port" env:"PICOCLAW_GATEWAY_PORT"`
-	Health *GatewayHealthConfig `json:"health,omitempty"`
+	Host     string                 `json:"host" env:"PICOCLAW_GATEWAY_HOST"`
+	Port     int                    `json:"port" env:"PICOCLAW_GATEWAY_PORT"`
+	Health   *GatewayHealthConfig   `json:"health,omitempty"`
+	Watchdog *GatewayWatchdogConfig `json:"watchdog,omitempty"`
 }
 
 type JobsConfig struct {
@@ -488,6 +489,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err := ValidateGatewayHealthConfig(cfg.Gateway.Health); err != nil {
 		return nil, err
 	}
+	if err := ValidateGatewayWatchdogConfig(cfg.Gateway.Watchdog, cfg.Gateway.Health); err != nil {
+		return nil, err
+	}
 	normalizeDiscordArchiveConfig(&cfg.Channels.Discord.Archive)
 	if cfg.Agents.Defaults.MaxToolIterations < 0 {
 		cfg.Agents.Defaults.MaxToolIterations = 0
@@ -574,6 +578,9 @@ func SaveConfig(path string, cfg *Config) error {
 	cfg.mu.RLock()
 	defer cfg.mu.RUnlock()
 	if err := ValidateGatewayHealthConfig(cfg.Gateway.Health); err != nil {
+		return err
+	}
+	if err := ValidateGatewayWatchdogConfig(cfg.Gateway.Watchdog, cfg.Gateway.Health); err != nil {
 		return err
 	}
 	if err := ValidateRoutingConfig(cfg.Routing); err != nil {
