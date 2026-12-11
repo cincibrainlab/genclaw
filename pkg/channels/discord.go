@@ -322,6 +322,17 @@ func (c *DiscordChannel) Stop(ctx context.Context) error {
 	return nil
 }
 
+func (c *DiscordChannel) SendOperationalAlert(ctx context.Context, threadID, content string) error {
+	if !c.IsRunning() {
+		return fmt.Errorf("operational alert unavailable")
+	}
+	_, err := c.session.ChannelMessageSendComplex(threadID, &discordgo.MessageSend{
+		Content:         content,
+		AllowedMentions: &discordgo.MessageAllowedMentions{},
+	}, discordgo.WithContext(ctx))
+	return err
+}
+
 func (c *DiscordChannel) Send(ctx context.Context, msg bus.OutboundMessage) error {
 	channelID := msg.ChatID
 
