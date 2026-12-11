@@ -695,28 +695,28 @@
     </header>
 
     <main class="phi-wrap">
+      <p><strong>Local inference; tool/network controls are separate.</strong> PHI chat admission is disabled pending a separate restricted processor, state, exact approved peers, trusted sender authorization and output connector. Standalone local inference is available for non-sensitive inputs, not approval for PHI use.</p>
       <section class="phi-hero">
         <div>
           <span class="phi-kicker">PHI Mode Explained</span>
-          <h1>Keep the private work local. Keep the rest flexible.</h1>
+          <h1>Local inference is available. PHI chat is not.</h1>
           <p class="phi-lead">
             PHI Mode gives sciClaw a <span class="phi-highlight">local brain on your own machine</span>.
             New users can think of it like this: the same sciClaw workflow, the same folders, the same app,
             but the model runs through <strong>Ollama + Qwen 3.5</strong> instead of a cloud provider.
           </p>
           <p class="phi-lead">
-            It is built for people who want to work with sensitive material, private notes, protected health
-            information, or simply want a local channel that does not leave the machine.
+            Use standalone local inference only with non-sensitive or synthetic inputs. PHI chat admission is disabled; local model selection does not isolate chat or tool traffic.
           </p>
 
           <div class="phi-chip-row">
             <div class="phi-chip">
               <strong>No cloud hop</strong>
-              <span>Your prompt and model run stay on the local machine.</span>
+              <span>The configured model inference runs locally; chat and tool traffic are separate.</span>
             </div>
             <div class="phi-chip">
-              <strong>Same sciClaw workflow</strong>
-              <span>You still work in folders, channels, and the app.</span>
+              <strong>Standalone local workflow</strong>
+              <span>Use non-sensitive files in the CLI; PHI chat remains unavailable.</span>
             </div>
             <div class="phi-chip">
               <strong>Ollama only</strong>
@@ -724,7 +724,7 @@
             </div>
             <div class="phi-chip">
               <strong>Per-room control</strong>
-              <span>You can keep one channel local and another on cloud.</span>
+              <span>PHI rooms are denied; public rooms retain existing behavior.</span>
             </div>
           </div>
 
@@ -739,13 +739,13 @@
             <h2>What stays inside the fence?</h2>
             <p class="caption">
               In PHI Mode, sciClaw still reads and writes files in your workspace, but the model call itself stays local.
-              That is the core privacy boundary.
+              That is inference selection, not an approved privacy boundary.
             </p>
             <div class="local-diagram">
               <div class="local-step">
                 <div class="local-bullet">1</div>
                 <div>
-                  <strong>You ask sciClaw to work in a folder or channel</strong>
+                  <strong>Use standalone CLI with non-sensitive inputs</strong>
                   <span>Examples: summarize a note, draft a letter, clean a document, inspect a form.</span>
                 </div>
               </div>
@@ -753,31 +753,30 @@
                 <div class="local-bullet">2</div>
                 <div>
                   <strong>sciClaw calls your local Ollama model</strong>
-                  <span>No prompt is sent to OpenAI or Anthropic when the room is routed to PHI.</span>
+                  <span>PHI chat is denied before inference; standalone local inference uses Ollama.</span>
                 </div>
               </div>
               <div class="local-step">
                 <div class="local-bullet">3</div>
                 <div>
                   <strong>The output still lands in your workspace</strong>
-                  <span>The value is not just privacy. It is the same auditable file-based workflow you already know.</span>
+                  <span>File-based output does not establish privacy, access control or isolation.</span>
                 </div>
               </div>
             </div>
-            <div class="local-fence">Private channel → local model → local files → reply. That is the mental model.</div>
+            <div class="local-fence">Non-sensitive standalone input → local inference. PHI chat → admission denied.</div>
           </div>
 
           <div class="compare-card">
             <h3>Best fit for PHI Mode</h3>
             <p>
-              Use it when the work is private first, local by policy, or cheap-to-run by design. Keep cloud models for the hardest,
-              most reasoning-heavy tasks when privacy is not the main constraint.
+              Use standalone local inference for non-sensitive experiments. This build does not approve sensitive processing or private chat.
             </p>
             <ul>
-              <li>Protected clinical drafting</li>
-              <li>Private document cleanup</li>
-              <li>Channel-level privacy boundaries</li>
-              <li>Offline or low-trust environments</li>
+              <li>Synthetic drafting experiments</li>
+              <li>Non-sensitive document cleanup</li>
+              <li>PHI chat temporarily unavailable</li>
+              <li>Separate tool controls required</li>
             </ul>
           </div>
         </aside>
@@ -791,7 +790,7 @@
           </div>
           <div class="section-copy">
             You do not have to choose “all local” forever. Most people end up with a mixed setup: cloud for broad research,
-            PHI for private channels, and one shared sciClaw workspace tying the work together.
+            standalone local inference for non-sensitive experiments. PHI chat remains disabled.
           </div>
         </div>
 
@@ -808,24 +807,24 @@
           </article>
 
           <article class="mode-card local" data-stamp="Private first">
-            <span class="mode-pill">Everything local</span>
-            <h3>Global PHI mode</h3>
-            <p>Best when the whole machine should stay local. Every chat uses your Ollama-hosted Qwen model.</p>
+            <span class="mode-pill">Local inference default</span>
+            <h3>Per-route/workspace PHI selection</h3>
+            <p>Selects local inference for standalone non-sensitive use. All gateway PHI chat is denied, even with routing disabled.</p>
             <ul>
-              <li>Simple mental model: this machine is local</li>
-              <li>Great for dedicated privacy-sensitive setups</li>
-              <li>You can still switch back to cloud instantly later</li>
+              <li>Local inference is not network isolation</li>
+              <li>Not approved for sensitive processing</li>
+              <li>Do not switch sensitive state to cloud</li>
             </ul>
           </article>
 
           <article class="mode-card mix" data-stamp="Most flexible">
             <span class="mode-pill">One room at a time</span>
             <h3>Per-room PHI routing</h3>
-            <p>Best for mixed use: keep a private channel local and everything else on cloud or default behavior.</p>
+            <p>A PHI room mapping is configuration only; admission is denied pending a separate approved boundary.</p>
             <ul>
-              <li>Ideal for a “phi” channel in Discord</li>
-              <li>Keeps local mode where it matters</li>
-              <li>Usually the easiest setup for new users</li>
+              <li>Does not enable a private Discord channel</li>
+              <li>Public rooms retain ordinary behavior</li>
+              <li>Standalone CLI is for non-sensitive experiments</li>
             </ul>
           </article>
         </div>
@@ -838,7 +837,7 @@
             <h2>What happens when you send one message?</h2>
           </div>
           <div class="section-copy">
-            The workflow is easier to trust when you can picture it. This is the full PHI path in plain English.
+            The workflow is easier to trust when you can picture it. PHI chat is denied; the local inference path below is only for non-sensitive standalone use.
           </div>
         </div>
 
@@ -847,7 +846,7 @@
             <div class="flow-node">
               <div class="flow-index">1</div>
               <h3>You write a message</h3>
-              <p>Usually from the app or a routed chat channel tied to a workspace folder.</p>
+              <p>Use non-sensitive standalone CLI input, not a PHI chat channel.</p>
             </div>
             <div class="flow-node">
               <div class="flow-index">2</div>
@@ -857,7 +856,7 @@
             <div class="flow-node local-only border-local">
               <div class="flow-index">3</div>
               <h3>Ollama runs locally</h3>
-              <p>Qwen 3.5 answers on your machine. This is the privacy boundary new users usually care about.</p>
+              <p>Qwen runs locally for standalone inputs. This does not enforce tool egress or sender authorization.</p>
             </div>
             <div class="flow-node local-only border-local">
               <div class="flow-index">4</div>
@@ -867,7 +866,7 @@
             <div class="flow-node">
               <div class="flow-index">5</div>
               <h3>You get a reply</h3>
-              <p>The result comes back into the same chat flow, but the model call stayed local.</p>
+              <p>Standalone results remain in the CLI context. PHI chat gets no model reply; a future connector must emit only non-sensitive status.</p>
             </div>
           </div>
 
@@ -908,26 +907,26 @@
       </div>
 
       <div class="quote-band">
-        PHI Mode is not a separate product. It is the same <strong>sciClaw</strong>, the same folders, and the same workflow — with the model moved <strong>onto your machine</strong>.
+        Local model selection is not a privacy boundary. PHI chat admission is disabled; standalone experiments require non-sensitive inputs and separate tool/network controls.
       </div>
 
       <div class="section-shell" id="room-routing">
         <div class="section-header">
           <div>
             <div class="eyebrow">Most useful real-world pattern</div>
-            <h2>Route one private room to local mode</h2>
+            <h2>PHI room mappings do not enable chat</h2>
           </div>
           <div class="section-copy">
-            This is the pattern that makes PHI Mode practical for new users: keep your general work flexible, and reserve local mode for the room that actually needs it.
+            PHI chat admission is disabled until separate processes, state, approved peers and trusted access/output boundaries are verified.
           </div>
         </div>
 
         <div class="pathway-grid">
           <section class="pathway-card">
             <span class="pathway-tag">When to choose this</span>
-            <h3>Create a dedicated private channel</h3>
+            <h3>Do not send sensitive material to chat</h3>
             <p>
-              A simple example is a Discord channel like <strong>#phi-channel</strong> or a folder-specific room for private drafting.
+              A room configured as <strong>phi</strong> is denied. Use synthetic inputs only for testing.
             </p>
             <div class="pathway-steps">
               <div class="pathway-step">
@@ -936,7 +935,7 @@
               </div>
               <div class="pathway-step">
                 <span>2</span>
-                <div><strong>Open Routing in the app</strong><div class="mini-note">Select the room mapping you want to isolate.</div></div>
+                <div><strong>Open Routing in the app</strong><div class="mini-note">Select a mapping to inspect; mode selection does not isolate it.</div></div>
               </div>
               <div class="pathway-step">
                 <span>3</span>
@@ -944,7 +943,7 @@
               </div>
               <div class="pathway-step">
                 <span>4</span>
-                <div><strong>Apply and test</strong><div class="mini-note">Ask a simple question in the room. If it replies, the boundary is working.</div></div>
+                <div><strong>Apply and test</strong><div class="mini-note">A PHI room must be denied. A model reply is not proof of isolation; investigate it as an admission failure.</div></div>
               </div>
             </div>
           </section>
@@ -953,13 +952,13 @@
             <span class="pathway-tag">Why people like it</span>
             <h3>It gives you a clean mental model</h3>
             <p>
-              New users usually do better with room-level rules than machine-level theory. One room is private. One room is general. You know which is which.
+              No room is an approved PHI lane in this build. A mode flag cannot create process or state isolation.
             </p>
             <ul>
-              <li>Private notes stay in the local room</li>
+              <li>PHI room admission stays disabled</li>
               <li>General research can still use cloud models</li>
               <li>You do not need to switch your whole machine back and forth all day</li>
-              <li>It works especially well for teams that want one “safe lane” inside a busier setup</li>
+              <li>A safe lane requires a separately verified boundary</li>
             </ul>
           </section>
         </div>
@@ -972,7 +971,7 @@
             <h2>What good local mode feels like</h2>
           </div>
           <div class="section-copy">
-            PHI Mode is strongest when expectations match hardware. Good local mode feels private, steady, and predictable — not necessarily identical to the best cloud model.
+            Standalone local inference is useful when expectations match hardware. It is not approval for sensitive work — not necessarily identical to the best cloud model.
           </div>
         </div>
 
@@ -990,17 +989,17 @@
             <h3>Fallback-only fit</h3>
             <p>Usually CPU-only machines. Still useful, but this is the slower lane, not the same experience as GPU-backed or Apple Silicon local mode.</p>
             <ul>
-              <li>Short drafting, cleanup, and one-off private work can still be fine</li>
+              <li>Short drafting and cleanup of non-sensitive synthetic inputs can still be useful</li>
               <li>Tool-heavy or multi-step tasks may drag noticeably</li>
               <li>Best treated as lighter local work or a fallback option, not your fastest workflow</li>
             </ul>
           </article>
           <article class="signal-card">
             <h3>What does not change</h3>
-            <p>The folder-first workflow, the app, the routing model, and the file outputs all stay the same.</p>
+            <p>Standalone local inference still uses workspace files. It does not enable PHI chat or certify private state isolation.</p>
             <ul>
               <li>Same workspace</li>
-              <li>Same channels</li>
+              <li>PHI chat admission disabled</li>
               <li>Same sciClaw personality and skills</li>
             </ul>
           </article>
@@ -1014,7 +1013,7 @@
             <h2>What changes when you switch on PHI Mode?</h2>
           </div>
           <div class="section-copy">
-            New users often assume everything changes. It does not. Only one part of the stack moves: the model runtime.
+            Local inference changes the model runtime, not tool/network controls or institutional authorization. PHI-target chat admission is disabled. There is no global PHI mode or cross-route lock: explicit cloud mappings can select cloud admission, including background jobs. Unspecified targets inherit the configured default.
           </div>
         </div>
 
@@ -1039,14 +1038,14 @@
                 <td>Local Ollama + Qwen 3.5</td>
               </tr>
               <tr>
-                <td><strong>Privacy boundary</strong><span class="mini-note">Where the prompt goes</span></td>
+                <td><strong>Inference destination</strong><span class="mini-note">Not a privacy or isolation guarantee</span></td>
                 <td>Leaves the machine</td>
-                <td>Stays on the machine</td>
+                <td>Local model inference only; tools, network and state require separate controls</td>
               </tr>
               <tr>
                 <td><strong>Best use case</strong><span class="mini-note">What each mode is best at</span></td>
                 <td>Highest-end reasoning and harder agent work</td>
-                <td>Private drafting, local routing, sensitive work</td>
+                <td>Non-sensitive standalone experiments; PHI chat unavailable</td>
               </tr>
               <tr>
                 <td><strong>First response</strong><span class="mini-note">What users notice first</span></td>
@@ -1072,7 +1071,7 @@
         <div class="faq-grid">
           <article class="faq-card">
             <h3>Do I need to use PHI Mode for everything?</h3>
-            <p>No. Most people should not. The best default is usually cloud or default for ordinary work, then route only private rooms to PHI.</p>
+            <p>No. Use cloud only for non-sensitive work. PHI chat admission is disabled; standalone local inference is for non-sensitive experiments.</p>
           </article>
           <article class="faq-card">
             <h3>What backend does local mode use?</h3>
@@ -1101,7 +1100,7 @@
         <div class="section-header" style="padding:0;align-items:center;">
           <div>
             <div class="eyebrow" style="color: rgba(255,255,255,0.75);">Start simple</div>
-            <h2>Set up local mode once. Route the private room. Keep moving.</h2>
+            <h2>Set up non-sensitive standalone local inference. PHI chat stays disabled.</h2>
           </div>
           <div class="section-copy" style="color: rgba(255,255,255,0.74); max-width: 42ch;">
             That is the whole story for most new users. You do not need a new workflow. You need one local lane that you trust.
@@ -1113,7 +1112,7 @@
           <a class="phi-button phi-button-secondary" href="section-install.html">Install sciClaw</a>
         </div>
 
-        <div class="tiny-code">sciclaw app → PHI Mode → Setup → Eval → Routing → set one room to PHI</div>
+        <div class="tiny-code">sciclaw modes phi-setup → non-sensitive standalone CLI evaluation</div>
       </section>
     </main>
   </body>

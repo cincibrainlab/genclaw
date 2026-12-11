@@ -36,6 +36,7 @@ type LLMResponse struct {
 }
 
 type ResponseDiagnostics struct {
+	TerminalDone   bool   `json:"terminal_done,omitempty"`
 	ContentSource  string `json:"content_source,omitempty"`
 	ToolCallSource string `json:"tool_call_source,omitempty"`
 }

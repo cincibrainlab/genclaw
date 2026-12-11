@@ -284,7 +284,11 @@ func looksBinaryFileContent(content []byte) bool {
 	}
 	sample := content
 	if len(sample) > 4096 {
-		sample = sample[:4096]
+		sampleEnd := 4096
+		for sampleEnd < len(content) && sampleEnd < 4096+utf8.UTFMax-1 && !utf8.RuneStart(content[sampleEnd]) {
+			sampleEnd++
+		}
+		sample = sample[:sampleEnd]
 	}
 	if bytes.IndexByte(sample, 0) >= 0 {
 		return true

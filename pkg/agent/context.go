@@ -137,6 +137,15 @@ func NewContextBuilder(workspace string, sharedWorkspace ...string) *ContextBuil
 	}
 }
 
+func newPrivateContextBuilder(workspace string) *ContextBuilder {
+	return &ContextBuilder{
+		workspace:       workspace,
+		sharedWorkspace: workspace,
+		skillsLoader:    skills.NewSkillsLoader(workspace, "", ""),
+		memory:          NewMemoryStore(workspace),
+	}
+}
+
 // SetToolsRegistry sets the tools registry for dynamic tool summary generation.
 func (cb *ContextBuilder) SetToolsRegistry(registry *tools.ToolRegistry) {
 	cb.tools = registry

@@ -118,7 +118,7 @@ func TestAgentLoopPool_ClosePreventsDispatch(t *testing.T) {
 	}
 }
 
-func TestAgentLoopPool_SameWorkspaceDifferentRuntimeCreatesDistinctHandlers(t *testing.T) {
+func TestAgentLoopPool_PHIBlockedWithoutReusingPublicHandler(t *testing.T) {
 	created := 0
 	pool := NewAgentLoopPoolWithFactory(func(_ LoopTarget) (inboundHandler, error) {
 		created++
@@ -139,15 +139,12 @@ func TestAgentLoopPool_SameWorkspaceDifferentRuntimeCreatesDistinctHandlers(t *t
 	if err := pool.Dispatch(ctx, cloud, bus.InboundMessage{}); err != nil {
 		t.Fatalf("dispatch cloud target: %v", err)
 	}
-	if err := pool.Dispatch(ctx, phi, bus.InboundMessage{}); err != nil {
-		t.Fatalf("dispatch phi target: %v", err)
+	if err := pool.Dispatch(ctx, phi, bus.InboundMessage{}); err == nil {
+		t.Fatal("PHI must not reuse public process/state")
 	}
 
-	if created != 2 {
-		t.Fatalf("expected 2 handler creations, got %d", created)
-	}
-	if pool.Size() != 2 {
-		t.Fatalf("expected pool size 2, got %d", pool.Size())
+	if created != 1 || pool.Size() != 1 {
+		t.Fatal("PHI created shared-process state")
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -41,6 +42,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/migrate"
 	"github.com/sipeed/picoclaw/pkg/models"
 	"github.com/sipeed/picoclaw/pkg/phi"
+	"github.com/sipeed/picoclaw/pkg/processing"
 	"github.com/sipeed/picoclaw/pkg/profile"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/routing"
@@ -158,6 +160,14 @@ func copyDirectory(src, dst string) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "private-processing-worker" {
+		log.SetOutput(io.Discard)
+		logger.SetLevel(logger.FATAL)
+		if processing.RunApplicationWorker(context.Background(), os.Stdin, os.Stdout) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 2 {
 		printHelp()
 		os.Exit(1)
@@ -1771,10 +1781,7 @@ func gatewayCmd() {
 			msgBus,
 			channelManager,
 			func(target routing.LoopTarget) (routing.JobRunner, error) {
-				if loopPool != nil {
-					return loopPool.ResolveJobHandler(target)
-				}
-				return agentLoop, nil
+				return resolveGatewayDefaultJob(cfg, loopPool, agentLoop, target)
 			},
 		)
 		if jmErr != nil {
@@ -1825,19 +1832,15 @@ func gatewayCmd() {
 	go watchRoutingReload(ctx, routingDispatcher)
 	fmt.Printf("✓ Routing reload trigger: %s\n", routingReloadTriggerPath())
 	if !cfg.Routing.Enabled {
-		if jobManager != nil {
-			go runGatewayDefaultDispatch(ctx, msgBus, agentLoop, jobManager, routing.LoopTarget{
-				Workspace: cfg.WorkspacePath(),
-				Runtime: routing.RuntimeProfile{
-					Mode:         cfg.EffectiveMode(),
-					LocalBackend: cfg.Agents.Defaults.LocalBackend,
-					LocalModel:   cfg.Agents.Defaults.LocalModel,
-					LocalPreset:  cfg.Agents.Defaults.LocalPreset,
-				},
-			})
-		} else {
-			go agentLoop.Run(ctx)
-		}
+		go runGatewayDefaultDispatch(ctx, msgBus, agentLoop, jobManager, routing.LoopTarget{
+			Workspace: cfg.WorkspacePath(),
+			Runtime: routing.RuntimeProfile{
+				Mode:         cfg.EffectiveMode(),
+				LocalBackend: cfg.Agents.Defaults.LocalBackend,
+				LocalModel:   cfg.Agents.Defaults.LocalModel,
+				LocalPreset:  cfg.Agents.Defaults.LocalPreset,
+			},
+		})
 	}
 
 	if err := cronService.Start(); err != nil {
@@ -1936,6 +1939,7 @@ func modesStatus(cfg *config.Config) {
 	switch mode {
 	case config.ModePhi:
 		fmt.Printf("Mode:     PHI (local inference)\n")
+		fmt.Println("Local inference; tool/network controls are separate. PHI chat admission is disabled pending an approved separate processing boundary.")
 		fmt.Printf("Backend:  %s\n", cfg.Agents.Defaults.LocalBackend)
 		fmt.Printf("Model:    %s\n", cfg.Agents.Defaults.LocalModel)
 		if cfg.Agents.Defaults.LocalPreset != "" {
@@ -1981,6 +1985,7 @@ func modesSet(cfg *config.Config, mode string) {
 
 	switch cfg.EffectiveMode() {
 	case config.ModePhi:
+		fmt.Println("Local inference; tool/network controls are separate. PHI chat admission remains disabled.")
 		fmt.Printf("Switched to PHI mode. Backend: %s, Model: %s\n",
 			cfg.Agents.Defaults.LocalBackend, cfg.Agents.Defaults.LocalModel)
 	case config.ModeVM:
@@ -2840,6 +2845,22 @@ func getConfigPath() string {
 	return filepath.Join(home, ".picoclaw", "config.json")
 }
 
+const phiGatewayDenied = "PHI chat admission disabled pending an approved separate processing boundary"
+
+func resolveGatewayDefaultJob(cfg *config.Config, pool *routing.AgentLoopPool, loop *agent.AgentLoop, target routing.LoopTarget) (routing.JobRunner, error) {
+	mode := config.NormalizeMode(target.Runtime.Mode)
+	if mode == "" {
+		mode = cfg.EffectiveMode()
+	}
+	if mode == config.ModePhi {
+		return nil, errors.New(phiGatewayDenied)
+	}
+	if pool != nil {
+		return pool.ResolveJobHandler(target)
+	}
+	return loop, nil
+}
+
 func runGatewayDefaultDispatch(ctx context.Context, msgBus *bus.MessageBus, agentLoop *agent.AgentLoop, jobManager *routing.JobManager, target routing.LoopTarget) {
 	for {
 		select {
@@ -2848,6 +2869,12 @@ func runGatewayDefaultDispatch(ctx context.Context, msgBus *bus.MessageBus, agen
 		default:
 			msg, ok := msgBus.ConsumeInbound(ctx)
 			if !ok {
+				continue
+			}
+			if config.NormalizeMode(target.Runtime.Mode) == config.ModePhi {
+				if !constants.IsInternalChannel(msg.Channel) {
+					_ = msgBus.PublishOutbound(ctx, bus.OutboundMessage{Channel: msg.Channel, ChatID: msg.ChatID, Content: phiGatewayDenied})
+				}
 				continue
 			}
 			if jobManager != nil && jobManager.ShouldHandleChannel(msg.Channel) {

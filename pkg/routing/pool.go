@@ -11,7 +11,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/phi"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -174,6 +173,9 @@ func (p *AgentLoopPool) ResolveJobHandler(target LoopTarget) (JobRunner, error) 
 }
 
 func (p *AgentLoopPool) ResolveSideLaneJobHandler(target LoopTarget) (JobRunner, error) {
+	if target.Runtime.normalized().Mode == config.ModePhi {
+		return nil, fmt.Errorf("%s", phiAdmissionBlocked)
+	}
 	if p.sideLaneJobFactory == nil {
 		return nil, fmt.Errorf("side-lane job runner is not configured")
 	}
@@ -209,6 +211,9 @@ func (e *loopEntry) RunJob(ctx context.Context, msg bus.InboundMessage, onProgre
 
 func (p *AgentLoopPool) getOrCreate(target LoopTarget) (*loopEntry, error) {
 	target = target.normalized()
+	if target.Runtime.Mode == config.ModePhi {
+		return nil, fmt.Errorf("%s", phiAdmissionBlocked)
+	}
 	key := target.key()
 
 	for {
@@ -311,6 +316,9 @@ func CloneConfigForTarget(cfg *config.Config, target LoopTarget) (*config.Config
 		return nil, fmt.Errorf("config is nil")
 	}
 	target = target.normalized()
+	if target.Runtime.Mode == config.ModePhi {
+		return nil, fmt.Errorf("%s", phiAdmissionBlocked)
+	}
 	payload, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("marshal config: %w", err)
@@ -325,38 +333,9 @@ func CloneConfigForTarget(cfg *config.Config, target LoopTarget) (*config.Config
 	cloned.Agents.Defaults.LocalModel = target.Runtime.LocalModel
 	cloned.Agents.Defaults.LocalPreset = target.Runtime.LocalPreset
 
-	if err := validateLocalRouteRuntime(cloned); err != nil {
-		return nil, err
-	}
 	return cloned, nil
 }
 
 func cloneConfigForTarget(cfg *config.Config, target LoopTarget) (*config.Config, error) {
 	return CloneConfigForTarget(cfg, target)
-}
-
-func validateLocalRouteRuntime(cfg *config.Config) error {
-	if cfg.EffectiveMode() != config.ModePhi {
-		return nil
-	}
-
-	backend := strings.TrimSpace(strings.ToLower(cfg.Agents.Defaults.LocalBackend))
-	model := strings.TrimSpace(cfg.Agents.Defaults.LocalModel)
-	if backend == "" || model == "" {
-		return fmt.Errorf("local PHI route requires local_backend and local_model")
-	}
-
-	status := phi.CheckBackend(backend)
-	if !status.Installed || !status.Running {
-		detail := strings.TrimSpace(status.Error)
-		if detail == "" {
-			detail = "backend is not available"
-		}
-		return fmt.Errorf("local backend %q unavailable: %s", backend, detail)
-	}
-
-	if backend == config.BackendOllama && !phi.CheckModelReady(model) {
-		return fmt.Errorf("local model %q is not available in Ollama", model)
-	}
-	return nil
 }

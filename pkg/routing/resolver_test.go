@@ -567,6 +567,9 @@ func TestResolve_SessionNamespaceChangesWhenRuntimeChanges(t *testing.T) {
 	}
 	dCloud := rCloud.Resolve(msg)
 	dPhi := rPhi.Resolve(msg)
+	if dPhi.Allowed || dPhi.SessionKey != "" {
+		t.Fatal("PHI shared-process admission must fail closed")
+	}
 	if dCloud.SessionKey == dPhi.SessionKey {
 		t.Fatalf("session key should change when runtime changes: %q", dCloud.SessionKey)
 	}
