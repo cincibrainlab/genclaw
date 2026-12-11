@@ -1,0 +1,50 @@
+[
+  {
+    "file": "docs/evidence/issue35-linux-qa-revised-v2/script-lineage/v1/build_evidence.py.txt",
+    "original_sha256": "b4a88333edf3baf364c3fe8609a9582f496746c2a5ff21a8cdb1cb3efe416c68",
+    "published_sha256": "de8a27237b57e36be1b461ebf3748ec0c70909ddcb067d66278e8cf375de2013",
+    "only_change": "added final newline"
+  },
+  {
+    "file": "docs/evidence/issue35-linux-qa-revised-v2/script-lineage/v1/run_evidence.py.txt",
+    "original_sha256": "b704fa13c641db4dc25d653e97997b0e4ee28847eebccae92c75ffe21b1447f3",
+    "published_sha256": "f83157e2ba578598260b73758bca18bd9e184f70adddaae1b95faf521de5681f",
+    "only_change": "added final newline"
+  },
+  {
+    "file": "docs/evidence/issue35-linux-qa-revised-v2/script-lineage/v2/build_evidence.py.txt",
+    "original_sha256": "ccb83bb6b609a5add21b1fb16e5104c3c1e3dc87e0d07406c6d6e1aab7dc7e04",
+    "published_sha256": "3492d6c309aa525376597a7c608dd618b1099160a1c02af4e8129076fedb84a5",
+    "only_change": "added final newline"
+  },
+  {
+    "file": "docs/evidence/issue35-linux-qa-revised-v2/script-lineage/v2/run_evidence.py.txt",
+    "original_sha256": "16a39e51a2a68895fa34dd446774fe1c06eb47264bb9f679526754920f4fed9a",
+    "published_sha256": "87841366a72b72d5d2dad713f9f4447820fcf4c5a953a6e22cc3f06cc74eb776",
+    "only_change": "added final newline"
+  },
+  {
+    "file": "docs/evidence/issue35-linux-qa-revised-v2/script-lineage/v2/check_unsafe_fixture.py.txt",
+    "original_sha256": "22391723385b9b30ff98f64eb78b7583615af9484ff1da57fef73ae9209ecac4",
+    "published_sha256": "fb642306825058343c27836c0c7ef7eed89a4f69b6c1cd2483ff3a0e3c0000e6",
+    "only_change": "added final newline"
+  },
+  {
+    "file": "docs/evidence/issue35-publication/host.txt",
+    "original_sha256": "327d25c248434a39a5755cd777e889384c568f69a25f65f7f4941001ec1325e8",
+    "published_sha256": "327d25c248434a39a5755cd777e889384c568f69a25f65f7f4941001ec1325e8",
+    "only_change": "none"
+  },
+  {
+    "file": "docs/evidence/issue35-publication/race.txt",
+    "original_sha256": "a050961643d1b17a9b5e896a1742565f830f99e11aa23d774b66f420c659d00a",
+    "published_sha256": "a050961643d1b17a9b5e896a1742565f830f99e11aa23d774b66f420c659d00a",
+    "only_change": "none"
+  },
+  {
+    "file": "docs/evidence/issue35-publication/vet-crossbuild.txt",
+    "original_sha256": "038580c1df7e4fd98941ea48e2996ba0c7f71e2a1d51d09b35a313c38210e6b3",
+    "published_sha256": "038580c1df7e4fd98941ea48e2996ba0c7f71e2a1d51d09b35a313c38210e6b3",
+    "only_change": "none"
+  }
+]

@@ -1,0 +1,1 @@
+/Users/menzy3/projects/genclaw-35-transfers/.cache/issue35-linux-qa-revised-v2/datasettransfer.test: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, Go BuildID=SGwSU2UEF3fkFVnuNt_w/SStLWxRMJs0qMujo60-g/CpKVv_1j_qJYCO4mGf9I/EDBvXaKBobk_9q5nJ3_5, BuildID[sha1]=d1329291413675f22d81da95494a9ce656bfe1d0, with debug_info, not stripped

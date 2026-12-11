@@ -1,0 +1,11 @@
+/Users/menzy3/projects/genclaw-35-transfers/.cache/issue35-linux-qa-revised-v2/datasettransfer.test: go1.26.7
+	path	github.com/sipeed/picoclaw/pkg/datasettransfer.test
+	mod	github.com/sipeed/picoclaw	(devel)	
+	build	-buildmode=exe
+	build	-compiler=gc
+	build	-trimpath=true
+	build	DefaultGODEBUG=cryptocustomrand=1,tlssecpmlkem=0,urlstrictcolons=0
+	build	CGO_ENABLED=0
+	build	GOARCH=arm64
+	build	GOOS=linux
+	build	GOARM64=v8.0

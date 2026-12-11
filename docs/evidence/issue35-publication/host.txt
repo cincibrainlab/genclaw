@@ -1,0 +1,49 @@
+Wed Dec  9 15:55:49 UTC 2026
+go version go1.26.7 darwin/arm64
+=== RUN   TestGrantFreshAuthorizationReplayAndRevoke
+    admission_test.go:22: requires disposable Linux root-provisioned fixture; unsupported host is not enforcement proof
+--- SKIP: TestGrantFreshAuthorizationReplayAndRevoke (0.00s)
+=== RUN   TestAuthorityCrashPendingAndUnknownLengthReservation
+--- PASS: TestAuthorityCrashPendingAndUnknownLengthReservation (0.01s)
+=== RUN   TestAuthorityRejectsIncompatiblePolicy
+    admission_test.go:191: requires disposable Linux root-provisioned fixture; unsupported host is not enforcement proof
+--- SKIP: TestAuthorityRejectsIncompatiblePolicy (0.00s)
+=== RUN   TestAuthorityRejectsUnprovisionedExistingJournal
+--- PASS: TestAuthorityRejectsUnprovisionedExistingJournal (0.00s)
+=== RUN   TestAuthorityCancelledLockWait
+    admission_test.go:230: requires disposable Linux root-provisioned fixture; unsupported host is not enforcement proof
+--- SKIP: TestAuthorityCancelledLockWait (0.00s)
+=== RUN   TestProductionConstructorNeverProvisions
+--- PASS: TestProductionConstructorNeverProvisions (0.00s)
+PASS
+ok  	github.com/sipeed/picoclaw/pkg/datasettransfer	0.713s
+=== RUN   TestExplicitlyEmptySocketFailsClosed
+--- PASS: TestExplicitlyEmptySocketFailsClosed (0.00s)
+=== RUN   TestAuthorizeRequiresFreshUnchangedBinding
+--- PASS: TestAuthorizeRequiresFreshUnchangedBinding (0.00s)
+PASS
+ok  	github.com/sipeed/picoclaw/pkg/workspaceaccess	0.782s
+=== RUN   TestDatasetAdmissionDisabled
+--- PASS: TestDatasetAdmissionDisabled (0.00s)
+=== RUN   TestDatasetCopyLimit
+--- PASS: TestDatasetCopyLimit (0.00s)
+=== RUN   TestDatasetGeneratedOver4GiB
+--- PASS: TestDatasetGeneratedOver4GiB (1.35s)
+=== RUN   TestDatasetCopyCancelled
+--- PASS: TestDatasetCopyCancelled (0.00s)
+=== RUN   TestDatasetTransport
+--- PASS: TestDatasetTransport (0.00s)
+=== RUN   TestDatasetStalledReadInterrupted
+--- PASS: TestDatasetStalledReadInterrupted (0.01s)
+=== RUN   TestDatasetOverallDeadline
+--- PASS: TestDatasetOverallDeadline (0.01s)
+=== RUN   TestDatasetTransportRedirects
+--- PASS: TestDatasetTransportRedirects (0.00s)
+=== RUN   TestDatasetStorageErrorSanitized
+--- PASS: TestDatasetStorageErrorSanitized (0.00s)
+=== RUN   TestDatasetHashRepresentation
+--- PASS: TestDatasetHashRepresentation (0.00s)
+PASS
+ok  	github.com/sipeed/picoclaw/pkg/tools	1.836s
+
+HOST_EXIT=0

@@ -1,0 +1,38 @@
++ go vet -mod=vendor ./pkg/datasettransfer ./pkg/tools ./pkg/workspaceaccess
++ GOOS=linux
++ GOARCH=amd64
++ CGO_ENABLED=0
++ go vet -mod=vendor ./pkg/datasettransfer ./pkg/tools ./pkg/workspaceaccess
++ for arch in amd64 arm64
++ for package in datasettransfer workspaceaccess
++ GOOS=linux
++ GOARCH=amd64
++ CGO_ENABLED=0
++ go test -mod=vendor -c -o .cache/publication-35/datasettransfer-linux-amd64.test ./pkg/datasettransfer
++ for package in datasettransfer workspaceaccess
++ GOOS=linux
++ GOARCH=amd64
++ CGO_ENABLED=0
++ go test -mod=vendor -c -o .cache/publication-35/workspaceaccess-linux-amd64.test ./pkg/workspaceaccess
++ GOOS=linux
++ GOARCH=amd64
++ CGO_ENABLED=0
++ go test -mod=vendor -c -o .cache/publication-35/tools-linux-amd64.test ./pkg/tools
++ for arch in amd64 arm64
++ for package in datasettransfer workspaceaccess
++ GOOS=linux
++ GOARCH=arm64
++ CGO_ENABLED=0
++ go test -mod=vendor -c -o .cache/publication-35/datasettransfer-linux-arm64.test ./pkg/datasettransfer
++ for package in datasettransfer workspaceaccess
++ GOOS=linux
++ GOARCH=arm64
++ CGO_ENABLED=0
++ go test -mod=vendor -c -o .cache/publication-35/workspaceaccess-linux-arm64.test ./pkg/workspaceaccess
++ GOOS=linux
++ GOARCH=arm64
++ CGO_ENABLED=0
++ go test -mod=vendor -c -o .cache/publication-35/tools-linux-arm64.test ./pkg/tools
++ printf '\nVET_CROSSBUILD_PASS\n'
+
+VET_CROSSBUILD_PASS

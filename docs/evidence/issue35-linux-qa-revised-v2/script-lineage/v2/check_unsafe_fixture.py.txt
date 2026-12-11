@@ -1,0 +1,43 @@
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import time
+
+evidence = Path('/Users/menzy3/projects/genclaw-35-transfers/.cache/issue35-linux-qa-revised-v2')
+base = json.loads((evidence / 'run-command.json').read_text())['argv']
+docker = ['docker', '--context', 'orbstack']
+results = []
+for case, specification in [
+    ('world-writable', '/fixture:rw,noexec,nosuid,nodev,size=64m,mode=0777'),
+    ('nonroot-owned', '/fixture:rw,noexec,nosuid,nodev,size=64m,mode=0755,uid=10001,gid=10001'),
+]:
+    name = 'issue35-revised-reject-' + case + '-' + str(time.time_ns())
+    command = list(base)
+    command[command.index('--name') + 1] = name
+    command[command.index('/fixture:rw,noexec,nosuid,nodev,size=64m,mode=0755')] = specification
+    (evidence / f'negative-{case}-command.txt').write_text(shlex.join(command) + '\n')
+    created = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    if created.returncode:
+        raise SystemExit(created.stderr)
+    try:
+        with (evidence / f'negative-{case}-output.txt').open('w') as output:
+            attached = subprocess.run(docker + ['start', '--attach', name],
+                stdout=output, stderr=subprocess.STDOUT, timeout=20)
+        state = subprocess.run(docker + ['inspect', name, '--format', '{{json .State}}'],
+                               capture_output=True, text=True, timeout=20, check=True)
+        (evidence / f'negative-{case}-state.json').write_text(state.stdout)
+        output = (evidence / f'negative-{case}-output.txt').read_text()
+        rejected = attached.returncode == 2 and 'fixture root must be a root-owned 0755 directory' in output
+        results.append({'case': case, 'rejected_as_expected': rejected,
+                        'exit': attached.returncode, 'state': json.loads(state.stdout)})
+    finally:
+        removed = subprocess.run(docker + ['rm', name], capture_output=True,
+                                 text=True, timeout=20, check=True)
+        (evidence / f'negative-{case}-remove.txt').write_text(removed.stdout)
+(evidence / 'negative-results.json').write_text(json.dumps(results, indent=2) + '\n')
+for result in results:
+    print(result['case'], 'rejected_as_expected:', result['rejected_as_expected'],
+          'exit:', result['exit'])
+if not all(result['rejected_as_expected'] for result in results):
+    raise SystemExit(1)

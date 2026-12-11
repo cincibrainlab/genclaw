@@ -1,0 +1,52 @@
+=== RUN   TestGrantFreshAuthorizationReplayAndRevoke
+--- PASS: TestGrantFreshAuthorizationReplayAndRevoke (0.04s)
+=== RUN   TestAuthorityCrashPendingAndUnknownLengthReservation
+--- PASS: TestAuthorityCrashPendingAndUnknownLengthReservation (0.00s)
+=== RUN   TestAuthorityRejectsIncompatiblePolicy
+--- PASS: TestAuthorityRejectsIncompatiblePolicy (0.00s)
+=== RUN   TestAuthorityRejectsUnprovisionedExistingJournal
+--- PASS: TestAuthorityRejectsUnprovisionedExistingJournal (0.00s)
+=== RUN   TestAuthorityCancelledLockWait
+--- PASS: TestAuthorityCancelledLockWait (0.02s)
+=== RUN   TestProductionConstructorNeverProvisions
+--- PASS: TestProductionConstructorNeverProvisions (0.00s)
+=== RUN   TestIndependentClaimProcess
+--- PASS: TestIndependentClaimProcess (0.01s)
+=== RUN   TestProtectedLockAndCapabilities
+--- PASS: TestProtectedLockAndCapabilities (0.00s)
+=== RUN   TestProtectedPathAndBindingDenials
+--- PASS: TestProtectedPathAndBindingDenials (0.00s)
+=== RUN   TestCanonicalStorageAuthority
+=== RUN   TestCanonicalStorageAuthority/conflict
+=== RUN   TestCanonicalStorageAuthority/canonical-lock
+=== RUN   TestCanonicalStorageAuthority/canonical-policy
+--- PASS: TestCanonicalStorageAuthority (0.00s)
+    --- PASS: TestCanonicalStorageAuthority/conflict (0.00s)
+    --- PASS: TestCanonicalStorageAuthority/canonical-lock (0.00s)
+    --- PASS: TestCanonicalStorageAuthority/canonical-policy (0.00s)
+=== RUN   TestConstructorFailureClosesProtection
+=== RUN   TestConstructorFailureClosesProtection/invalid-source
+=== RUN   TestConstructorFailureClosesProtection/invalid-checksum
+=== RUN   TestConstructorFailureClosesProtection/canonical-policy
+=== RUN   TestConstructorFailureClosesProtection/journal-policy
+=== RUN   TestConstructorFailureClosesProtection/missing-policy
+=== RUN   TestConstructorFailureClosesProtection/success
+--- PASS: TestConstructorFailureClosesProtection (0.00s)
+    --- PASS: TestConstructorFailureClosesProtection/invalid-source (0.00s)
+    --- PASS: TestConstructorFailureClosesProtection/invalid-checksum (0.00s)
+    --- PASS: TestConstructorFailureClosesProtection/canonical-policy (0.00s)
+    --- PASS: TestConstructorFailureClosesProtection/journal-policy (0.00s)
+    --- PASS: TestConstructorFailureClosesProtection/missing-policy (0.00s)
+    --- PASS: TestConstructorFailureClosesProtection/success (0.00s)
+=== RUN   TestOtherUIDDenied
+    protected_linux_test.go:228: executed by root provisioner as distinct UID 10002
+--- SKIP: TestOtherUIDDenied (0.00s)
+=== RUN   TestHTTPClaimChild
+    protected_linux_test.go:241: independent Claim subprocess
+--- SKIP: TestHTTPClaimChild (0.00s)
+=== RUN   TestCrashJournalChild
+    protected_linux_test.go:260: crash subprocess
+--- SKIP: TestCrashJournalChild (0.00s)
+=== RUN   TestKilledProcessUncertainJournalRetained
+--- PASS: TestKilledProcessUncertainJournalRetained (0.00s)
+PASS

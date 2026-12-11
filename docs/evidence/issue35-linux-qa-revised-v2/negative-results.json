@@ -1,0 +1,38 @@
+[
+  {
+    "case": "world-writable",
+    "rejected_as_expected": true,
+    "exit": 2,
+    "state": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 2,
+      "Error": "",
+      "StartedAt": "2026-12-08T19:14:56.176851983Z",
+      "FinishedAt": "2026-12-08T19:14:56.216433203Z"
+    }
+  },
+  {
+    "case": "nonroot-owned",
+    "rejected_as_expected": true,
+    "exit": 2,
+    "state": {
+      "Status": "exited",
+      "Running": false,
+      "Paused": false,
+      "Restarting": false,
+      "OOMKilled": false,
+      "Dead": false,
+      "Pid": 0,
+      "ExitCode": 2,
+      "Error": "",
+      "StartedAt": "2026-12-08T19:14:56.405131717Z",
+      "FinishedAt": "2026-12-08T19:14:56.44158359Z"
+    }
+  }
+]
