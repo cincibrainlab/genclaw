@@ -8,6 +8,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 func TestPrivateProcessingProfileAndContext(test *testing.T) {
@@ -45,5 +46,19 @@ func TestPrivateProcessingProfileAndContext(test *testing.T) {
 	}
 	if context, _ := loop.maybeBuildLocalPrefetchContext(test.Context(), "search pubmed for synthetic", "cli", "private"); context != "" {
 		test.Fatal("private loop executed external prefetch")
+	}
+}
+
+func TestPrivateCompletionGuardPreservesGenericReasoning(test *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = test.TempDir()
+	messageBus := bus.NewMessageBus()
+	defer messageBus.Close()
+	provider := &diagnosticMockProvider{response: "generic reasoning fallback", diagnostics: &providers.ResponseDiagnostics{ContentSource: "thinking"}}
+	loop := NewAgentLoopWithOptions(cfg, messageBus, provider, LoopOptions{ToolProfile: ToolProfileSideLane})
+	defer loop.Stop()
+	response, err := loop.RunJob(test.Context(), bus.InboundMessage{Channel: "cli", ChatID: "synthetic", SessionKey: "synthetic", Content: "describe this synthetic example"}, nil)
+	if err != nil || response != provider.response {
+		test.Fatal("private completion guard changed generic fallback")
 	}
 }

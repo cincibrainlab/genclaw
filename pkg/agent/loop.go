@@ -1539,6 +1539,9 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 		if len(response.ToolCalls) == 0 {
 			finalContent = response.Content
 			completion.FinalReply = strings.TrimSpace(response.Content) != ""
+			if al.toolProfile == ToolProfilePrivateProcessing {
+				completion.FinalReply = completion.FinalReply && response.FinishReason == "stop" && response.Diagnostics != nil && response.Diagnostics.ContentSource == "content" && response.Diagnostics.TerminalDone
+			}
 			if trimmed := strings.TrimSpace(finalContent); trimmed != "" && looksLikeAsyncDelegationClaim(trimmed) && !asyncToolUsed {
 				if !backgroundClaimRetried {
 					backgroundClaimRetried = true
@@ -1688,7 +1691,10 @@ Either call the appropriate tool now, or give an honest present-tense status of 
 			toolResult := al.tools.ExecuteWithContext(ctx, tc.Name, tc.Arguments, opts.Channel, opts.ChatID, asyncCallback)
 			if al.toolProfile == ToolProfilePrivateProcessing && tc.Name == "read_file" && !toolResult.IsError && !toolResult.Async && len(toolResult.ForLLM) > 0 && len(toolResult.ForLLM) <= PrivateProcessingTextLimit {
 				path, _ := tc.Arguments["path"].(string)
-				if path == "input.txt" || filepath.Clean(path) == filepath.Join(al.workspace, "input.txt") {
+				if !filepath.IsAbs(path) {
+					path = filepath.Join(al.workspace, path)
+				}
+				if filepath.Clean(path) == filepath.Join(al.workspace, "input.txt") {
 					completion.InputRead = true
 				}
 			}

@@ -25,9 +25,12 @@ That is it. The setup command detects your hardware, selects an appropriate mode
 
 ## Chat admission is temporarily unavailable
 
-Global `phi` disables gateway chat admission, including internal messages and
-background jobs. A per-room `phi` mapping is saved configuration only: that room
-is denied, while public rooms keep their ordinary behavior. Do not route patient
+Admission checks the effective target: PHI route/workspace targets are denied;
+unspecified targets inherit the configured default, while explicit cloud
+targets keep cloud admission, including routed background jobs. There is no
+global PHI master lock. Preexisting heartbeat and cron execution paths are not
+covered by a universal denial guarantee; this checkpoint does not repair or
+certify those paths. Do not route patient
 material to chat or switch a sensitive workspace to cloud to bypass the denial.
 
 For non-sensitive standalone CLI experiments, configure the local backend and
@@ -152,10 +155,14 @@ Your PHI configuration (backend, model, preset) is preserved. When you switch ba
 sciclaw modes set phi
 ```
 
-### Global vs per-room configuration
+### Per-route/workspace PHI selection
 
-Neither setting enables PHI chat. Global PHI denies all gateway admission;
-per-room PHI denies that room. Standalone local inference remains available
+Neither setting enables PHI chat. PHI-target admission is denied, but a global
+PHI default is not a universal gateway lock: explicit cloud mappings can still
+select cloud admission in resolver/pool and background/default job paths. There
+is no global PHI mode or cross-route master lock. Admission checks the effective
+route/workspace target; an unspecified target inherits the configured default.
+Standalone local inference remains available
 only for non-sensitive experiments. Cloud mode is not a safe fallback for PHI.
 
 ## Troubleshooting

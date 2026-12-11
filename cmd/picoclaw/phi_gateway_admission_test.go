@@ -64,8 +64,22 @@ func TestPHIGatewayDefaultJobResolverDeniedOffline(t *testing.T) {
 			target.Runtime.Mode = "cloud"
 		}
 		runner, err := resolveGatewayDefaultJob(cfg, nil, nil, target)
+		if mode == "phi" {
+			if err != nil {
+				t.Fatalf("cloud target incorrectly blocked by global default: %v", err)
+			}
+			continue
+		}
 		if err == nil || runner != nil {
 			t.Fatalf("PHI default job admitted: %T %v", runner, err)
 		}
+	}
+}
+
+func TestPHIGatewayUnspecifiedJobInheritsDefault(test *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Mode = config.ModePhi
+	if runner, err := resolveGatewayDefaultJob(cfg, nil, nil, routing.LoopTarget{}); err == nil || runner != nil {
+		test.Fatal("unspecified PHI-default target admitted")
 	}
 }

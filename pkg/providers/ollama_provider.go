@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -13,8 +14,9 @@ import (
 // OllamaProvider uses Ollama's native /api/chat endpoint so local runtime
 // options (for example think=false) can be applied reliably.
 type OllamaProvider struct {
-	apiBase    string
-	httpClient *http.Client
+	apiBase              string
+	httpClient           *http.Client
+	privateResponseLimit int64
 }
 
 func NewOllamaProvider(apiBase string, timeout time.Duration) *OllamaProvider {
@@ -97,7 +99,15 @@ func (p *OllamaProvider) Chat(ctx context.Context, messages []Message, tools []T
 	}
 	defer resp.Body.Close()
 
-	body, err := readProviderResponse(resp)
+	var body []byte
+	if p.privateResponseLimit > 0 && resp.StatusCode == http.StatusOK {
+		body, err = io.ReadAll(io.LimitReader(resp.Body, p.privateResponseLimit+1))
+		if int64(len(body)) > p.privateResponseLimit {
+			return nil, fmt.Errorf("private model response limit exceeded")
+		}
+	} else {
+		body, err = readProviderResponse(resp)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to read ollama response: %w", err)
 	}
@@ -161,6 +171,7 @@ func parseOllamaChatResponse(body []byte) (*LLMResponse, error) {
 			} `json:"tool_calls"`
 		} `json:"message"`
 		DoneReason      string `json:"done_reason"`
+		Done            bool   `json:"done"`
 		PromptEvalCount int    `json:"prompt_eval_count"`
 		EvalCount       int    `json:"eval_count"`
 	}
@@ -234,6 +245,7 @@ func parseOllamaChatResponse(body []byte) (*LLMResponse, error) {
 	}
 
 	diagnostics := &ResponseDiagnostics{
+		TerminalDone:   raw.Done,
 		ContentSource:  contentSource,
 		ToolCallSource: toolCallSource,
 	}

@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -43,19 +42,6 @@ type TaskSource interface {
 
 func (task Task) equal(other Task) bool {
 	return task.ID == other.ID && task.WorkspaceID == other.WorkspaceID && task.InputRevision == other.InputRevision && task.Operation == other.Operation && task.Destination == other.Destination && task.NotBefore.Equal(other.NotBefore) && task.ExpiresAt.Equal(other.ExpiresAt)
-}
-
-func privateStateRoot(path string) (string, bool) {
-	canonical, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", false
-	}
-	info, err := os.Lstat(canonical)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return "", false
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return canonical, ok && stat.Uid == uint32(os.Geteuid())
 }
 
 func taskValid(task Task) bool {

@@ -151,7 +151,9 @@ peer appliance. Real app-tool paths and production history isolation remain gate
 It accepts the existing `workspaceaccess.Identity`, including an already pinned
 workspace, and refreshes the real gate before claim, during execution and before
 commit. Identity is never decoded from model arguments or message metadata.
-Shared PHI resolver, pool and default gateway admission remain denied.
+PHI-target resolver, pool and default gateway admission remain denied. There is
+no global PHI master lock: explicit cloud targets retain cloud admission even
+when the configured default is PHI. Unspecified job targets inherit that default.
 
 `TaskSource` is a connector contract, **not an implemented institutional source
 protocol**. The trusted source must independently authorize the sender and atomically
@@ -191,6 +193,15 @@ Private completion requires structured loop evidence of a successful admitted
 `input.txt` read and a nonempty model final reply without an iteration-limit or
 turn error. Empty-reply placeholders, iteration-limit text and direct replies
 without the successful input read cannot become permanent source results.
+The final reply must have explicit native `done:true`, `stop` finish reason and native `content`
+provenance; missing/truncated reasons and reasoning/thinking-only replies fail
+before commit. Generic public completion behavior is unchanged. Successful
+private provider bodies are capped at 128 KiB before decoding (enough for the
+worst-case escaped 16 KiB result plus framing); public provider limits are not
+changed. This is an experimental engineering cap, not workload approval.
+Unix ownership checks and the synthetic flock fixture are platform-specific;
+unsupported platforms, including Windows, deny private provider/state creation.
+Cross-compilation does not establish Windows or Linux runtime acceptance.
 The private tool-result budget preserves all admitted 16 KiB, including trailing
 input beyond the general local-mode truncation limit. Private request/result
 envelopes separately allow worst-case JSON escaping and framing while decoded

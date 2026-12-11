@@ -2848,7 +2848,11 @@ func getConfigPath() string {
 const phiGatewayDenied = "PHI chat admission disabled pending an approved separate processing boundary"
 
 func resolveGatewayDefaultJob(cfg *config.Config, pool *routing.AgentLoopPool, loop *agent.AgentLoop, target routing.LoopTarget) (routing.JobRunner, error) {
-	if cfg.EffectiveMode() == config.ModePhi || config.NormalizeMode(target.Runtime.Mode) == config.ModePhi {
+	mode := config.NormalizeMode(target.Runtime.Mode)
+	if mode == "" {
+		mode = cfg.EffectiveMode()
+	}
+	if mode == config.ModePhi {
 		return nil, errors.New(phiGatewayDenied)
 	}
 	if pool != nil {

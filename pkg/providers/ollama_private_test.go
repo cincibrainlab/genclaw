@@ -1,3 +1,5 @@
+//go:build unix
+
 package providers
 
 import (
@@ -7,9 +9,43 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestPrivateOllamaResponseBound(test *testing.T) {
+	provider, err := NewPrivateOllamaProvider("invalid")
+	if err == nil || provider != nil {
+		test.Fatal("invalid private peer admitted")
+	}
+	private := &OllamaProvider{apiBase: "http://private-model", httpClient: &http.Client{Transport: privateBodyTransport{}}, privateResponseLimit: 1024}
+	if _, err := private.Chat(test.Context(), nil, nil, "synthetic", nil); err == nil {
+		test.Fatal("oversized private success body accepted")
+	}
+	public := &OllamaProvider{apiBase: "http://public-model", httpClient: private.httpClient}
+	if response, err := public.Chat(test.Context(), nil, nil, "synthetic", nil); err != nil || len(response.Content) != 2048 {
+		test.Fatal("public response behavior changed")
+	}
+}
+
+type privateBodyTransport struct{}
+
+func TestOllamaTerminalDoneProvenancePreservesGenericContent(test *testing.T) {
+	for _, terminal := range []string{"", `,"done":false`, `,"done":null`, `,"done":true`} {
+		response, err := parseOllamaChatResponse([]byte(`{"message":{"content":"generic"},"done_reason":"stop"` + terminal + `}`))
+		if err != nil || response.Content != "generic" || response.FinishReason != "stop" || response.Diagnostics == nil {
+			test.Fatal("generic parser behavior changed")
+		}
+		if response.Diagnostics.TerminalDone != (terminal == `,"done":true`) {
+			test.Fatal("incorrect terminal provenance")
+		}
+	}
+}
+
+func (privateBodyTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"message":{"content":"` + strings.Repeat("a", 2048) + `"}}`)), Header: make(http.Header)}, nil
+}
 
 func TestPrivateOllamaExactUnixPeer(test *testing.T) {
 	directory, err := os.MkdirTemp(".", ".private-model-")
@@ -50,6 +86,9 @@ func TestPrivateOllamaExactUnixPeer(test *testing.T) {
 	provider, err := NewPrivateOllamaProvider(socket)
 	if err != nil {
 		test.Fatal(err)
+	}
+	if provider.privateResponseLimit != 128<<10 {
+		test.Fatal("private constructor omitted response body bound")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

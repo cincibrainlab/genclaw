@@ -715,8 +715,8 @@
               <span>The configured model inference runs locally; chat and tool traffic are separate.</span>
             </div>
             <div class="phi-chip">
-              <strong>Same sciClaw workflow</strong>
-              <span>You still work in folders, channels, and the app.</span>
+              <strong>Standalone local workflow</strong>
+              <span>Use non-sensitive files in the CLI; PHI chat remains unavailable.</span>
             </div>
             <div class="phi-chip">
               <strong>Ollama only</strong>
@@ -760,7 +760,7 @@
                 <div class="local-bullet">3</div>
                 <div>
                   <strong>The output still lands in your workspace</strong>
-                  <span>The value is not just privacy. It is the same auditable file-based workflow you already know.</span>
+                  <span>File-based output does not establish privacy, access control or isolation.</span>
                 </div>
               </div>
             </div>
@@ -807,8 +807,8 @@
           </article>
 
           <article class="mode-card local" data-stamp="Private first">
-            <span class="mode-pill">Everything local</span>
-            <h3>Global PHI mode</h3>
+            <span class="mode-pill">Local inference default</span>
+            <h3>Per-route/workspace PHI selection</h3>
             <p>Selects local inference for standalone non-sensitive use. All gateway PHI chat is denied, even with routing disabled.</p>
             <ul>
               <li>Local inference is not network isolation</li>
@@ -907,7 +907,7 @@
       </div>
 
       <div class="quote-band">
-        PHI Mode is not a separate product. It is the same <strong>sciClaw</strong>, the same folders, and the same workflow — with the model moved <strong>onto your machine</strong>.
+        Local model selection is not a privacy boundary. PHI chat admission is disabled; standalone experiments require non-sensitive inputs and separate tool/network controls.
       </div>
 
       <div class="section-shell" id="room-routing">
@@ -996,10 +996,10 @@
           </article>
           <article class="signal-card">
             <h3>What does not change</h3>
-            <p>The folder-first workflow, the app, the routing model, and the file outputs all stay the same.</p>
+            <p>Standalone local inference still uses workspace files. It does not enable PHI chat or certify private state isolation.</p>
             <ul>
               <li>Same workspace</li>
-              <li>Same channels</li>
+              <li>PHI chat admission disabled</li>
               <li>Same sciClaw personality and skills</li>
             </ul>
           </article>
@@ -1013,7 +1013,7 @@
             <h2>What changes when you switch on PHI Mode?</h2>
           </div>
           <div class="section-copy">
-            New users often assume everything changes. It does not. Only one part of the stack moves: the model runtime.
+            Local inference changes the model runtime, not tool/network controls or institutional authorization. PHI-target chat admission is disabled. There is no global PHI mode or cross-route lock: explicit cloud mappings can select cloud admission, including background jobs. Unspecified targets inherit the configured default.
           </div>
         </div>
 
@@ -1038,9 +1038,9 @@
                 <td>Local Ollama + Qwen 3.5</td>
               </tr>
               <tr>
-                <td><strong>Privacy boundary</strong><span class="mini-note">Where the prompt goes</span></td>
+                <td><strong>Inference destination</strong><span class="mini-note">Not a privacy or isolation guarantee</span></td>
                 <td>Leaves the machine</td>
-                <td>Stays on the machine</td>
+                <td>Local model inference only; tools, network and state require separate controls</td>
               </tr>
               <tr>
                 <td><strong>Best use case</strong><span class="mini-note">What each mode is best at</span></td>

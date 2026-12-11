@@ -1,3 +1,5 @@
+//go:build unix
+
 package processing
 
 import (
@@ -211,6 +213,7 @@ type applicationFixture struct {
 	release    chan struct{}
 	modelReply string
 	finalReply string
+	readPath   string
 	toolInput  string
 }
 
@@ -274,6 +277,10 @@ func newApplicationFixture(test *testing.T) *applicationFixture {
 			return
 		}
 		if requestNumber == 1 {
+			if fixture.readPath != "" {
+				json.NewEncoder(writer).Encode(map[string]any{"message": map[string]any{"tool_calls": []any{map[string]any{"function": map[string]any{"name": "read_file", "arguments": map[string]any{"path": fixture.readPath}}}}}, "done": true})
+				return
+			}
 			io.WriteString(writer, `{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"read_file","arguments":{"path":"input.txt"}}}]},"done":true}`)
 			return
 		}
@@ -281,7 +288,7 @@ func newApplicationFixture(test *testing.T) *applicationFixture {
 			io.WriteString(writer, fixture.finalReply)
 			return
 		}
-		io.WriteString(writer, `{"message":{"role":"assistant","content":"SYNTHETIC_PRIVATE_RESULT"},"done":true}`)
+		io.WriteString(writer, `{"message":{"role":"assistant","content":"SYNTHETIC_PRIVATE_RESULT"},"done_reason":"stop","done":true}`)
 	}))
 	executable, err := os.Executable()
 	if err != nil {
@@ -561,7 +568,7 @@ func TestApplicationJobEncodedBoundaryRoundTrip(test *testing.T) {
 	for _, text := range []string{strings.Repeat("a", 16384), strings.Repeat("<", 16384), "\n" + strings.Repeat("<", 16382) + "\t"} {
 		fixture := newApplicationFixture(test)
 		fixture.source.input = text
-		response, err := json.Marshal(map[string]any{"message": map[string]any{"content": text}, "done": true})
+		response, err := json.Marshal(map[string]any{"message": map[string]any{"content": text}, "done_reason": "stop", "done": true})
 		if err != nil {
 			test.Fatal(err)
 		}
@@ -575,7 +582,7 @@ func TestApplicationJobEncodedBoundaryRoundTrip(test *testing.T) {
 
 func TestApplicationJobRejectsOversizedDecodedResult(test *testing.T) {
 	fixture := newApplicationFixture(test)
-	response, err := json.Marshal(map[string]any{"message": map[string]any{"content": strings.Repeat("a", 16385)}, "done": true})
+	response, err := json.Marshal(map[string]any{"message": map[string]any{"content": strings.Repeat("a", 16385)}, "done_reason": "stop", "done": true})
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -588,9 +595,57 @@ func TestApplicationJobRejectsOversizedDecodedResult(test *testing.T) {
 
 func TestApplicationJobRejectsSynthesizedAsyncFallback(test *testing.T) {
 	fixture := newApplicationFixture(test)
-	fixture.finalReply = `{"message":{"content":"I launched a background subagent and will post results later."},"done":true}`
+	fixture.finalReply = `{"message":{"content":"I launched a background subagent and will post results later."},"done_reason":"stop","done":true}`
 	reply, err := serveApplication(test, fixture, fixture.identity, fixture.task)
 	if err == nil || reply != "unavailable\n" || fixture.source.record().Writes != 0 || !fixture.toolResult || fixture.requests != 3 {
 		test.Fatal("synthesized async fallback was accepted after successful input read")
+	}
+}
+
+func TestApplicationJobCompletionProvenance(test *testing.T) {
+	for _, reply := range []string{
+		`{"message":{"content":"missing terminal"},"done_reason":"stop"}`,
+		`{"message":{"content":"nonterminal"},"done_reason":"stop","done":false}`,
+		`{"message":{"content":"null terminal"},"done_reason":"stop","done":null}`,
+		`{"message":{"content":"missing reason"},"done":true}`,
+		`{"message":{"content":"partial"},"done_reason":"length","done":true}`,
+		`{"message":{"thinking":"internal reasoning"},"done_reason":"stop","done":true}`,
+		`{"message":{"reasoning":"internal reasoning"},"done_reason":"stop","done":true}`,
+	} {
+		test.Run(reply, func(test *testing.T) {
+			fixture := newApplicationFixture(test)
+			fixture.finalReply = reply
+			status, err := serveApplication(test, fixture, fixture.identity, fixture.task)
+			if err == nil || status != "unavailable\n" || fixture.source.record().Writes != 0 || !fixture.toolResult {
+				test.Fatal("untrusted completion committed")
+			}
+		})
+	}
+}
+
+func TestApplicationJobNormalizedInputRead(test *testing.T) {
+	fixture := newApplicationFixture(test)
+	fixture.readPath = "./input.txt"
+	status, err := serveApplication(test, fixture, fixture.identity, fixture.task)
+	if err != nil || status != "complete\n" || fixture.source.record().Writes != 1 {
+		test.Fatal("equivalent contained input read rejected")
+	}
+}
+
+func TestApplicationJobUTF8SampleBoundary(test *testing.T) {
+	fixture := newApplicationFixture(test)
+	fixture.source.input = strings.Repeat("a", 4095) + "🌍tail"
+	status, err := serveApplication(test, fixture, fixture.identity, fixture.task)
+	if err != nil || status != "complete\n" || fixture.toolInput != fixture.source.input {
+		test.Fatal("valid admitted UTF-8 input rejected or altered")
+	}
+}
+
+func TestApplicationJobOversizedProviderBody(test *testing.T) {
+	fixture := newApplicationFixture(test)
+	fixture.finalReply = `{"message":{"content":"small"},"padding":"` + strings.Repeat("a", 128<<10) + `","done_reason":"stop","done":true}`
+	status, err := serveApplication(test, fixture, fixture.identity, fixture.task)
+	if err == nil || status != "unavailable\n" || fixture.source.record().Writes != 0 {
+		test.Fatal("oversized provider body committed")
 	}
 }

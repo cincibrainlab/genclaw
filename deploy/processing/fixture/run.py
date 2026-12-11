@@ -15,6 +15,22 @@ IMAGE = "python:3.12-alpine"
 def command(*args, **kwargs):
     return subprocess.check_output(args, text=True, **kwargs).strip()
 
+def cleanup(containers, networks):
+    failures = []
+    for arguments in (["docker", "rm", "-f", container] for container in reversed(containers)):
+        try:
+            subprocess.run(arguments, stdout=subprocess.DEVNULL, check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            failures.append(error)
+    for arguments in (["docker", "network", "rm", network] for network in reversed(networks)):
+        try:
+            subprocess.run(arguments, stdout=subprocess.DEVNULL, check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            failures.append(error)
+    if failures:
+        raise ExceptionGroup("processing fixture cleanup failed", failures)
+
+
 def run():
     image = command("docker", "image", "inspect", IMAGE, "--format", "{{.Id}}")
     architecture = command("docker", "image", "inspect", IMAGE, "--format", "{{.Architecture}}")
@@ -178,10 +194,7 @@ print(json.dumps(result))
             print(json.dumps(evidence,sort_keys=True))
             return evidence
         finally:
-            for container in reversed(containers):
-                subprocess.run(["docker","rm","-f",container],stdout=subprocess.DEVNULL,check=True)
-            for net in reversed(networks):
-                subprocess.run(["docker","network","rm",net],stdout=subprocess.DEVNULL,check=True)
+            cleanup(containers, networks)
 
 if __name__ == "__main__":
     run()

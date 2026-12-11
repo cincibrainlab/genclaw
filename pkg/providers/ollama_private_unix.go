@@ -1,3 +1,5 @@
+//go:build unix
+
 package providers
 
 import (
@@ -46,7 +48,7 @@ func NewPrivateOllamaProvider(socket string) (*OllamaProvider, error) {
 			return dialer.DialContext(ctx, "unix", socket)
 		},
 	}
-	return &OllamaProvider{apiBase: "http://private-model", httpClient: &http.Client{
+	return &OllamaProvider{apiBase: "http://private-model", privateResponseLimit: 128 << 10, httpClient: &http.Client{
 		Transport:     transport,
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
