@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -12,6 +14,34 @@ import (
 type shutdownRunner struct {
 	started chan context.Context
 	release chan struct{}
+}
+
+type blockedShutdownDrainer struct {
+	begun bool
+}
+
+func (drainer *blockedShutdownDrainer) BeginDrain() { drainer.begun = true }
+
+func (drainer *blockedShutdownDrainer) DrainAcknowledged(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestGatewayShutdownGraceExpires(test *testing.T) {
+	if gatewayShutdownGrace != 5*time.Minute {
+		test.Fatal("shutdown grace differs from approved five minutes")
+	}
+	drainer := &blockedShutdownDrainer{}
+	ctx, cancel := context.WithTimeout(test.Context(), 10*time.Millisecond)
+	defer cancel()
+	err := drainGatewayJobsWithContext(ctx, drainer, func() {
+		if !drainer.begun {
+			test.Fatal("scheduled producers stopped before admission closed")
+		}
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		test.Fatalf("expected bounded drain timeout: %v", err)
+	}
 }
 
 func (runner *shutdownRunner) HandleInbound(context.Context, bus.InboundMessage) {}

@@ -78,10 +78,14 @@ stop has completed or that its final draining write is guaranteed before process
 exit. Until draining publication or configured staleness, previous evidence may
 remain readable. Opt-in startup still waits for the initial manager observation
 and private write. SIGINT and SIGTERM now close tracked-job admission, stop
-scheduled producers, and wait indefinitely for jobs with recorded status-card IDs
+scheduled producers, and wait up to five minutes for jobs with recorded status-card IDs
 at shutdown before canceling the gateway context. Unacknowledged work does not
 hold shutdown open. Chat remains connected for explicit job controls.
-No automatic grace deadline or forced cancellation is introduced. This does not
+When the grace expires, gateway-context cancellation is requested and normal
+teardown continues; this does not retry jobs or guarantee forced termination of
+uncooperative code. Email is optional and is not configured by this change.
+Internal-only delivery, if added, must use institutional relay restrictions and
+approved recipients; no external email fallback is configured. This does not
 join untracked direct dispatch, cron/heartbeat callbacks or arbitrary descendants.
 External Docker/systemd stop deadlines can still terminate the process; matching
 site policy requires separate configuration. Forced termination is detected only

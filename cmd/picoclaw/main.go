@@ -1892,8 +1892,7 @@ func gatewayCmd() {
 		heartbeatService.Stop()
 		cronService.Stop()
 	}); err != nil {
-		fmt.Fprintln(os.Stderr, "gateway drain failed; shutdown remains pending")
-		return
+		fmt.Fprintln(os.Stderr, "gateway drain incomplete; requesting cancellation of unfinished work")
 	}
 	cancel()
 	if stopHealth != nil {
