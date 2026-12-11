@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -18,6 +19,19 @@ type shutdownRunner struct {
 
 type blockedShutdownDrainer struct {
 	begun bool
+}
+
+func TestGatewayShutdownActualFiveMinuteGrace(test *testing.T) {
+	if os.Getenv("GENCLAW_VERIFY_FIVE_MINUTE_GRACE") != "1" {
+		test.Skip("opt-in five-minute local fixture")
+	}
+	started := time.Now()
+	err := drainGatewayJobs(&blockedShutdownDrainer{}, func() {})
+	elapsed := time.Since(started)
+	if !errors.Is(err, context.DeadlineExceeded) || elapsed < gatewayShutdownGrace || elapsed > gatewayShutdownGrace+15*time.Second {
+		test.Fatalf("grace=%v elapsed=%v error=%v", gatewayShutdownGrace, elapsed, err)
+	}
+	test.Logf("Actual local drain wait: %v; cancellation deadline returned", elapsed)
 }
 
 func (drainer *blockedShutdownDrainer) BeginDrain() { drainer.begun = true }
